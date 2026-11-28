@@ -96,3 +96,77 @@ test("distillSessionCheckpoint writes an internal OKF note using PI_ECO_MODEL_FA
     rmSync(vault, { recursive: true, force: true });
   }
 });
+
+test("a long tool-only interval keeps the task while excluding raw tool results and arguments", async () => {
+  const vault = mkdtempSync(join(tmpdir(), "bookie-tool-history-"));
+  const model = { provider: "local", id: "fixture" };
+  const branch = [
+    {
+      type: "message",
+      message: {
+        role: "user",
+        content: "Keep the Cedar Pulley decision for the next shift.",
+      },
+    },
+  ];
+  for (let i = 0; i < 150; i++) {
+    branch.push({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            name: "read",
+            arguments: { path: "ARGUMENT_SENTINEL" },
+          },
+          { type: "thinking", thinking: "REASONING_SENTINEL" },
+        ],
+      },
+    });
+    branch.push({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        isError: i % 2 === 0,
+        content: [{ type: "text", text: "RESULT_SENTINEL" }],
+      },
+    });
+  }
+  try {
+    let digest = "";
+    const result = await distillSessionCheckpoint(
+      {
+        sessionManager: { getBranch: () => branch },
+        model,
+        modelRegistry: {
+          find: () => model,
+          streamSimple: (_model, input) => {
+            digest = input.messages[0].content[0].text;
+            return {
+              result: async () => ({
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      title: "Fixture handoff",
+                      summary: "The requested component was Cedar Pulley.",
+                    }),
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      },
+      vault,
+    );
+    assert.equal(result.saved, true);
+    assert.match(digest, /Cedar Pulley/);
+    assert.match(digest, /read \(32 OK, 32 failed\)/);
+    assert.doesNotMatch(digest, /SENTINEL/);
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+  }
+});

@@ -90,25 +90,53 @@ function messageText(content: unknown): string {
 
 function collectBranchDigest(ctx: ExtensionContext): string {
   const branch = ctx.sessionManager?.getBranch?.() ?? [];
-  const lines: string[] = [];
-  for (const entry of branch.slice(-24)) {
-    const row = entry as {
-      type?: string;
-      message?: {
-        role?: string;
-        content?: unknown;
-      };
-    };
-    if (row.type !== "message" || !row.message) continue;
-    const role = row.message.role;
-    if (role !== "user" && role !== "assistant") continue;
-    const text = messageText(row.message.content)
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 500);
-    if (text) lines.push(`${role.toUpperCase()}: ${text}`);
+  // A single user request can drive hundreds of tool turns. Preserve its intent and
+  // a bounded recent activity summary. Tool arguments, output and reasoning stay private.
+  const recent: string[] = [];
+  const counts = new Map<string, { ok: number; failed: number }>();
+  const task = branch.findLast(
+    (entry) => entry.type === "message" && entry.message.role === "user",
+  );
+  const taskText =
+    task?.type === "message" && task.message.role === "user"
+      ? messageText(task.message.content)
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 500)
+      : "";
+  for (const entry of branch.slice(-128)) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message.role === "toolResult") {
+      const name = /^[a-zA-Z0-9_-]{1,64}$/.test(message.toolName)
+        ? message.toolName
+        : "other";
+      const count = counts.get(name) ?? { ok: 0, failed: 0 };
+      if (message.isError) count.failed++;
+      else count.ok++;
+      counts.set(name, count);
+    } else if (message.role === "assistant") {
+      const text = messageText(message.content)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 500);
+      if (text) recent.push(text);
+    }
   }
-  return lines.join("\n").slice(-6000);
+  const lines = taskText ? [`USER: ${taskText}`] : [];
+  for (const text of recent.slice(-8)) lines.push(`ASSISTANT: ${text}`);
+  if (counts.size)
+    lines.push(
+      "Observed recent tool results: " +
+        [...counts]
+          .slice(0, 20)
+          .map(
+            ([name, count]) =>
+              `${name} (${count.ok} OK, ${count.failed} failed)`,
+          )
+          .join(", "),
+    );
+  return lines.join("\n").slice(0, 6000);
 }
 
 function slugTitle(raw: string): string {
@@ -166,6 +194,7 @@ export async function distillSessionCheckpoint(
   const prompt = [
     "Distill this recent coding session into ONE concise project memory checkpoint.",
     'Return JSON only: {"title": "short title <=80 chars", "summary": "2-4 concise sentences covering key decisions, root causes, files changed, and open next steps"}.',
+    "Distinguish requested work from verified outcomes. Tool counts alone do not establish completion. Omit unsupported claims.",
     "Never include secrets, tokens, or credentials.",
     "",
     digest,
@@ -296,14 +325,18 @@ export function registerAutoDistill(
           "Bookie auto-distilled checkpoint before compaction.",
           "info",
         );
-      } else if (ctx.hasUI && res.reason === "fast-model-unavailable") {
+      } else if (ctx.hasUI && !res.saved) {
         ctx.ui.notify(
-          "Bookie skipped the checkpoint because the configured fast model is unavailable.",
+          `Bookie skipped automatic checkpoint: ${res.reason ?? "unavailable"}.`,
           "warning",
         );
       }
     } catch {
-      /* Auto-distill never blocks compaction. */
+      if (ctx.hasUI)
+        ctx.ui.notify(
+          "Bookie could not finish the automatic checkpoint.",
+          "warning",
+        );
     }
   });
   pi.registerCommand("bookie-distill", {
