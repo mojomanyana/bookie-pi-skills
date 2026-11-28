@@ -1,5 +1,10 @@
 # pi-bookie release notes
 
+## [1.2.1] - 2026-11-28
+
+- Keep the latest request, recent public conversation, and tool success and failure counts when distilling a checkpoint before compaction. Interactive sessions report why an automatic checkpoint was skipped.
+- Retry a disclosure check when another process changes the vault directory during its read. Each attempt checks the original ticket again. Persistent instability and disclosure denials still block launch.
+
 ## [1.2.0] - 2026-11-28
 
 - Turn-1 Bookie tools, specialist memory proposals with reconciliation, and Windows-safe bounded FS + FIFO test hang fix.

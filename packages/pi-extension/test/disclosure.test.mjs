@@ -693,3 +693,53 @@ test("remember native validation feedback never restores arguments or untrusted 
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
   }
 });
+
+test("task admission repeats only an observed concurrent directory change and keeps the original ticket", async (t) => {
+  const f = await authorityFixture(t);
+  const granted = await f.authority.capture(f.vault, f.ctx, "canonical");
+  f.authority.reset();
+  const project = {
+    scope: granted.scope,
+    vault: { root: f.vault, assertCurrent: async () => {} },
+  };
+  const ticket = await f.authority.captureDashboard(project);
+  const unstable = {
+    ok: false,
+    reason: "vault",
+    concurrentDirectoryChange: true,
+  };
+  let reads = 0;
+  f.setReadHook((state) => (++reads === 1 ? unstable : state));
+  await ticket.assertCurrent();
+  assert.equal(reads, 2);
+  reads = 0;
+  f.setReadHook(() => {
+    reads++;
+    return { ok: false, reason: "invalid-state" };
+  });
+  await assert.rejects(ticket.assertCurrent, /withheld/);
+  assert.equal(reads, 1);
+  reads = 0;
+  f.setReadHook((state) =>
+    ++reads === 1
+      ? unstable
+      : { ...state, controlsRevision: "sha256:" + "1".repeat(64) },
+  );
+  await assert.rejects(ticket.assertCurrent, /withheld/);
+  assert.equal(reads, 2);
+  reads = 0;
+  f.setReadHook(() => {
+    reads++;
+    return unstable;
+  });
+  await assert.rejects(ticket.assertCurrent, /withheld/);
+  assert.ok(reads > 1 && reads <= 6);
+  reads = 0;
+  f.setReadHook(() => {
+    reads++;
+    setTimeout(() => f.authority.reset(), 1);
+    return unstable;
+  });
+  await assert.rejects(ticket.assertCurrent, /withheld/);
+  assert.equal(reads, 1);
+});

@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readVaultManifest, getSchemaValidators } from "./vault-manifest.js";
 import {
-  type PathTracker,
   createPathTracker,
+  observedConcurrentDirectoryChange,
   readSafeBoundedFile,
   verifyTrackedPaths,
 } from "./vault-filesystem.js";
@@ -17,7 +17,7 @@ import {
 import { inspectConceptTracked } from "./filesystem-query.js";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 import { throwIfAborted } from "./vault-cancellation.js";
-import type { Manifest } from "./vault-model.js";
+import type { Manifest, PathTracker } from "./vault-model.js";
 import type {
   ConceptRevision,
   RecallReadOptions,
@@ -35,7 +35,14 @@ export const RECALL_SCAN_LIMITS = Object.freeze({
 
 export const recallFailure = (
   reason: import("./recall-model.js").RecallFailureReason,
-) => ({ ok: false as const, reason });
+  tracker?: PathTracker,
+) => ({
+  ok: false as const,
+  reason,
+  ...(tracker && observedConcurrentDirectoryChange(tracker)
+    ? { concurrentDirectoryChange: true as const }
+    : {}),
+});
 export function validHash(value: unknown): value is `sha256:${string}` {
   return typeof value === "string" && /^sha256:[a-f0-9]{64}$/u.test(value);
 }
@@ -87,7 +94,7 @@ export async function readRecallManifest(
       signal,
       tracker,
     );
-    if (!loaded.manifest) return recallFailure("vault");
+    if (!loaded.manifest) return recallFailure("vault", tracker);
     const bytes = await readSafeBoundedFile(
       root,
       "bookie.yaml",
@@ -96,7 +103,7 @@ export async function readRecallManifest(
       tracker,
     );
     if (!bytes.ok || !(await verifyTrackedPaths(tracker, signal)))
-      return recallFailure("vault");
+      return recallFailure("vault", tracker);
     return {
       ok: true,
       root,
@@ -152,8 +159,8 @@ export async function inspectRecallScope(
     { ...RECALL_SCAN_LIMITS, maxContentBytes: 1, ...options },
     tracker,
   );
+  if (!inspected.ok) return recallFailure("scope", tracker);
   if (
-    !inspected.ok ||
     inspected.type !== "Project" ||
     inspected.handling === "excluded" ||
     inspected.source.sourceHash !== project.sourceHash ||
@@ -161,7 +168,8 @@ export async function inspectRecallScope(
   )
     return recallFailure("scope");
   const checked = await readRecallManifest(loaded.root, options);
-  if (!checked.ok || checked.manifestRevision !== loaded.manifestRevision)
+  if (!checked.ok) return { ...checked, reason: "scope" };
+  if (checked.manifestRevision !== loaded.manifestRevision)
     return recallFailure("scope");
   const scope: RecallScope = {
     root: loaded.root,

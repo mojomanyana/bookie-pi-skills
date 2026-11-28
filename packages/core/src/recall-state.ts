@@ -270,7 +270,7 @@ async function readStateAt(
       !source.ok ||
       !(await verifyTrackedPaths(tracker, signal))
     )
-      return recallFailure("invalid-state");
+      return recallFailure("invalid-state", tracker);
     const decode = new TextDecoder("utf-8", { fatal: true });
     const markerValue: unknown = JSON.parse(decode.decode(marker.bytes));
     const state: unknown = JSON.parse(decode.decode(source.bytes));
