@@ -1,5 +1,9 @@
 # pi-bookie-core release notes
 
+## [1.2.1] - 2026-11-28
+
+- Distinguish a vault directory changing during a bounded read from an invalid or unreadable scope. The extension can now retry an interrupted check while preserving the original disclosure limits.
+
 ## [1.2.0] - 2026-11-28
 
 - Companion release for pi-bookie 1.2.0: Turn-1 Bookie tools, memory proposals, and bounded FS.
