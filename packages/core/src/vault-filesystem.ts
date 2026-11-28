@@ -61,6 +61,13 @@ interface TrackedPaths {
 }
 
 const trackedPaths = new WeakMap<PathTracker, TrackedPaths>();
+const changedDirectories = new WeakSet<PathTracker>();
+
+export function observedConcurrentDirectoryChange(
+  tracker: PathTracker,
+): boolean {
+  return changedDirectories.has(tracker);
+}
 
 export function createPathTracker(): PathTracker {
   const tracker = Object.freeze({}) as PathTracker;
@@ -82,7 +89,10 @@ function trackIdentity(
     throw new TypeError("Path tracker was not created by createPathTracker");
   }
   const previous = tracked.identities.get(path);
-  if (previous !== undefined && !samePathIdentity(previous, metadata)) {
+  if (
+    previous !== undefined &&
+    !samePathIdentity(previous, metadata, tracker)
+  ) {
     tracked.consistent = false;
   } else if (previous === undefined) {
     tracked.identities.set(path, metadata);
@@ -125,16 +135,25 @@ function isInside(root: string, target: string): boolean {
   );
 }
 
-function samePathIdentity(left: BigIntStats, right: BigIntStats): boolean {
-  return (
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.mode === right.mode &&
-    left.nlink === right.nlink &&
-    left.size === right.size &&
-    left.mtimeNs === right.mtimeNs &&
-    left.ctimeNs === right.ctimeNs
-  );
+function samePathIdentity(
+  left: BigIntStats,
+  right: BigIntStats,
+  tracker?: PathTracker,
+): boolean {
+  if (
+    left.dev !== right.dev ||
+    left.ino !== right.ino ||
+    left.mode !== right.mode ||
+    left.nlink !== right.nlink ||
+    left.size !== right.size
+  )
+    return false;
+  if (left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs)
+    return true;
+  // A stable directory inode changed during observation. The read still fails;
+  // its caller can distinguish overlapping directory activity from invalid data.
+  if (tracker && left.isDirectory()) changedDirectories.add(tracker);
+  return false;
 }
 
 async function captureSafePath(
@@ -185,6 +204,7 @@ async function captureSafePath(
 async function verifySafePath(
   snapshot: PathSnapshot,
   signal: AbortSignal | undefined,
+  tracker: PathTracker,
 ): Promise<boolean> {
   try {
     for (const identity of snapshot.identities) {
@@ -192,7 +212,7 @@ async function verifySafePath(
       const metadata = await lstat(identity.path, { bigint: true });
       if (
         metadata.isSymbolicLink() ||
-        !samePathIdentity(identity.metadata, metadata)
+        !samePathIdentity(identity.metadata, metadata, tracker)
       ) {
         return false;
       }
@@ -450,7 +470,7 @@ export async function readSafeBoundedFile(
     maximumBytes,
     signal,
   );
-  if (read.ok && !(await verifySafePath(snapshot, signal))) {
+  if (read.ok && !(await verifySafePath(snapshot, signal, tracker))) {
     return { ok: false, reason: "unsafe" };
   }
   if (read.ok) trackPath(tracker, snapshot);
@@ -473,7 +493,7 @@ export async function hashSafeBoundedFile(
     maximumBytes,
     signal,
   );
-  if (hashed.ok && !(await verifySafePath(snapshot, signal))) {
+  if (hashed.ok && !(await verifySafePath(snapshot, signal, tracker))) {
     return { ok: false, reason: "unsafe", bytesRead: hashed.size };
   }
   if (hashed.ok) trackPath(tracker, snapshot);
@@ -580,7 +600,7 @@ export async function enumerateVault(
       return;
     }
     if (incomplete) return;
-    if (!(await verifySafePath(snapshot, signal))) {
+    if (!(await verifySafePath(snapshot, signal, tracker))) {
       unsafeEntries = true;
       collector.add(
         createDiagnostic("VAULT-IO", bundlePath(relativeDirectory)),
@@ -655,7 +675,10 @@ export async function verifyTrackedPaths(
     for (const [path, expected] of tracked.identities) {
       throwIfAborted(signal);
       const metadata = await lstat(path, { bigint: true });
-      if (metadata.isSymbolicLink() || !samePathIdentity(expected, metadata)) {
+      if (
+        metadata.isSymbolicLink() ||
+        !samePathIdentity(expected, metadata, tracker)
+      ) {
         return false;
       }
     }

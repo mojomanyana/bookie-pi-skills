@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { ProjectMemoryUnavailable } from "./memory-readiness.js";
 import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -107,6 +108,7 @@ export function createDisclosureAuthority(
   managed?: ReturnType<typeof createManagedMemory>,
 ) {
   let epoch = 0;
+  let dashboardReads = new AbortController();
   let allowManaged = true;
   type Grant = {
     vault: VaultAuthority;
@@ -120,6 +122,8 @@ export function createDisclosureAuthority(
   };
   let grant: Grant | undefined;
   const invalidate = () => {
+    dashboardReads.abort(Error(DISCLOSURE_WITHHELD));
+    dashboardReads = new AbortController();
     epoch++;
     grant = undefined;
   };
@@ -378,45 +382,56 @@ export function createDisclosureAuthority(
     // A terminal-only ticket: current Auto owner and local visibility controls,
     // never a model grant and never provider auth/endpoint resolution.
     async captureDashboard(project: ManagedSelection) {
-      const capturedEpoch = epoch;
-      const assertScope = async () => {
-        if (!allowManaged || epoch !== capturedEpoch)
-          throw Error(DISCLOSURE_WITHHELD);
-        await project.vault.assertCurrent();
-        const now = await inspectRecallScope(
-          project.vault.root,
-          project.scope.project,
-        );
-        if (
-          !now.ok ||
-          hash(now.scope) !== hash(project.scope) ||
-          !allowManaged ||
-          epoch !== capturedEpoch
-        )
-          throw Error(DISCLOSURE_WITHHELD);
+      const { signal } = dashboardReads;
+      const assertOwner = () => {
+        if (!allowManaged || signal.aborted) throw Error(DISCLOSURE_WITHHELD);
       };
-      await assertScope();
-      const controls = await readRecallState(project.vault.root);
-      if (
-        !controls.ok ||
-        typeof controls.controlsRevision !== "string" ||
-        !/^sha256:[a-f0-9]{64}$/u.test(controls.controlsRevision)
-      )
+      const observeControls = async () => {
+        // A producer can atomically publish an unrelated registration while
+        // core verifies its paths. Only restart an explicitly unstable read.
+        for (const waitMs of [0, 8, 24, 64, 128]) {
+          assertOwner();
+          if (waitMs) {
+            await delay(waitMs, undefined, { signal }).catch(() => {
+              throw Error(DISCLOSURE_WITHHELD);
+            });
+          }
+          assertOwner();
+          await project.vault.assertCurrent();
+          const scope = await inspectRecallScope(
+            project.vault.root,
+            project.scope.project,
+            { signal },
+          );
+          assertOwner();
+          if (!scope.ok && scope.concurrentDirectoryChange) continue;
+          if (!scope.ok || hash(scope.scope) !== hash(project.scope))
+            throw Error(DISCLOSURE_WITHHELD);
+          const state = await readRecallState(project.vault.root, { signal });
+          assertOwner();
+          if (!state.ok && state.concurrentDirectoryChange) continue;
+          if (
+            !state.ok ||
+            typeof state.controlsRevision !== "string" ||
+            !/^sha256:[a-f0-9]{64}$/u.test(state.controlsRevision)
+          ) {
+            throw Error(DISCLOSURE_WITHHELD);
+          }
+          await project.vault.assertCurrent();
+          assertOwner();
+          return state;
+        }
         throw Error(DISCLOSURE_WITHHELD);
+      };
+      const controls = await observeControls();
       const classes = ["internal", "public"].filter(
         (value) =>
           project.scope.sensitivityClasses.includes(value) &&
           !project.scope.excludedClasses.includes(value),
       );
       const assertCurrent = async () => {
-        await assertScope();
-        const now = await readRecallState(project.vault.root);
-        if (
-          !now.ok ||
-          now.controlsRevision !== controls.controlsRevision ||
-          !allowManaged ||
-          epoch !== capturedEpoch
-        )
+        const now = await observeControls();
+        if (now.controlsRevision !== controls.controlsRevision)
           throw Error(DISCLOSURE_WITHHELD);
       };
       await assertCurrent();

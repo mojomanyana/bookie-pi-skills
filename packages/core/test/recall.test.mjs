@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import {
   cp,
@@ -1021,5 +1023,44 @@ test("bounded canonical selection export protects decoded metadata but permits c
         );
       }
     });
+  }
+});
+
+test("a separate process changing an unrelated directory entry is marked as an unstable observation", async (t) => {
+  const { root } = await fixture(t);
+  await core.initializeRecallState(root, authority);
+  const original = fs.promises.open;
+  let trigger;
+  try {
+    fs.promises.open = async (...args) => {
+      const handle = await original(...args);
+      if (trigger && args[0] === join(root, trigger)) {
+        trigger = undefined;
+        const child = spawnSync(process.execPath, [
+          "-e",
+          "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], 'activity'); fs.unlinkSync(process.argv[1])",
+          join(root, ".temporary-producer-entry"),
+        ]);
+        assert.equal(child.status, 0);
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();
+    for (const file of ["bookie.yaml", "bookie-recall.json"]) {
+      trigger = file;
+      const raced = await core.readRecallState(root);
+      assert.equal(trigger, undefined);
+      assert.equal(raced.ok, false);
+      assert.equal(raced.concurrentDirectoryChange, true);
+      assert.equal((await core.readRecallState(root)).ok, true);
+    }
+    await writeFile(join(root, "bookie-recall.json"), "broken");
+    assert.deepEqual(await core.readRecallState(root), {
+      ok: false,
+      reason: "invalid-state",
+    });
+  } finally {
+    fs.promises.open = original;
+    syncBuiltinESMExports();
   }
 });

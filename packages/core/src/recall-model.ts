@@ -70,7 +70,11 @@ export type RecallFailureReason =
   | "policy";
 export type RecallResult<T> =
   | ({ readonly ok: true } & T)
-  | { readonly ok: false; readonly reason: RecallFailureReason };
+  | {
+      readonly ok: false;
+      readonly reason: RecallFailureReason;
+      readonly concurrentDirectoryChange?: true;
+    };
 export interface RecallReadOptions {
   readonly signal?: AbortSignal;
 }
