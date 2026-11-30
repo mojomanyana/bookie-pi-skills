@@ -3,6 +3,7 @@ import { registerAutoRecall } from "./auto-recall.js";
 import { registerAutoDistill } from "./auto-distill.js";
 import { registerReattachCommand } from "./reattach.js";
 import { rememberTool } from "./remember.js";
+import { registerToolActivation } from "./tool-activation.js";
 import { proposeMemoryTool } from "./memory-proposals.js";
 import { registerTaskHistory } from "./task-history.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
@@ -896,44 +897,10 @@ export default function registerBookie(pi: ExtensionAPI): void {
   );
   registerAutoRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);
-  // Expose eligible Bookie tools from Turn 1 in both Standard and Ambitious modes.
-  // Workspace trust, disclosure authority, and approvals remain enforced at call time.
-  const BOOKIE_TURN1_TOOLS = [
-    "bookie_search",
-    "bookie_remember",
-    "bookie_read",
-    "bookie_checkpoint",
-    "bookie_reference_read",
-    "bookie_task_history",
-    "bookie_propose_memory",
-  ];
-  const activateBookieTools = () => {
-    if (process.env.PI_BOOKIE_DEFER_TOOLS === "1") return;
-    const surface = pi as unknown as {
-      getActiveTools?: () => string[];
-      setActiveTools?: (names: string[]) => void;
-      getAllTools?: () => Array<{ name: string }>;
-    };
-    if (!surface.getActiveTools || !surface.setActiveTools) return;
-    try {
-      const active = new Set(surface.getActiveTools());
-      const registered = surface.getAllTools
-        ? new Set(surface.getAllTools().map((t) => t.name))
-        : new Set(BOOKIE_TURN1_TOOLS);
-      let changed = false;
-      for (const name of BOOKIE_TURN1_TOOLS) {
-        if (registered.has(name) && !active.has(name)) {
-          active.add(name);
-          changed = true;
-        }
-      }
-      if (changed) surface.setActiveTools([...active]);
-    } catch {
-      // Extension runtime actions may not be initialized in loader-only test harnesses.
-    }
-  };
-  pi.on("session_start", activateBookieTools);
-  pi.on("before_agent_start", activateBookieTools);
+  // Declare everyday Bookie tools from Turn 1 in both Standard and Ambitious modes and the
+  // rarely needed ones once the session shows a need (ADR-0025). Workspace trust, disclosure
+  // authority, and approvals remain enforced at call time.
+  registerToolActivation(pi);
   pi.registerTool(defer(proposeMemoryTool(pi, managed, authority, disclosure)));
   pi.registerTool(
     defer(

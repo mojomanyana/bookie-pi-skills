@@ -38,6 +38,8 @@ For a delivery, link the supporting calls in the same save. Choose relevant `inc
 
 For a structured checkpoint in an explicitly selected project, reuse its Activity checkpoint workflow. Read [the fragment recipe](references/checkpoint-recipe.md) only when preparing a save. Existing session/project routine-capture permission permits matching summaries without repeated confirmation; ordinary writes and disclosure remain separate permissions. Save at a meaningful boundary or on request, not after every tool call.
 
+A delegated specialist proposes a durable finding with `bookie_propose_memory`; it is only reconciled and returned for review. The coordinator accepts one with `bookie_propose_memory` (`source: coordinator`, `coordinatorAccepted: true`) or saves its own note with `bookie_remember`.
+
 Keep producer output in its owner's store. Record exact Scout research, Daddy execution or Harness evaluation references instead of copying their transcripts into a new Activity. Mark historical observations, partial output and missing evidence honestly. Do not infer task acceptance from a source hash, test exit, JEV advice or stored summary.
 
 Without Bookie, selected-project access, or a needed tool, continue from a concise session note or an already authorized project-local note. Preserve useful work; mention the unavailable memory capability once. Do not scan home directories, initialize a vault, enable a service, request broad access, or build a replacement memory system to complete an unrelated task.
@@ -45,6 +47,8 @@ Without Bookie, selected-project access, or a needed tool, continue from a conci
 ## Retrieve for a concrete need
 
 Before repeating a question or rerunning work, check the compact checkpoint for a relevant accepted route or settled result. Resolve only the required exact reference, under current scope and destination permission. With Bookie, prepare/read that selected concept through `bookie_context_prepare` and `bookie_context_read`; reuse a live exact handle when it remains applicable. Complete source metadata is evidence identity, not proof of semantic correctness.
+
+For the selected task's observed tool outcomes, captured-file status and linked note references, use `bookie_task_history`; `view: tasks` lists the task names and IDs. Verify acceptance and execution through their owning tools.
 
 For approximate recall, use concise key terms from the request. A complete strict search with zero matches means those words were not found together; it does not prove empty history. In managed memory, follow the returned next step with `bookie_search` using `mode: candidates`, or try shorter relevant terms in the same project. Candidate mode ranks actual shared words without a provider or JEV call; it cannot find arbitrary synonyms. Offer only useful possibilities, whether one or several, with their title, recorded date and a short source detail. Label them as possible matches and let the user select one, choose none of these, or provide their own clarification. Do not impose a fixed option count or silently substitute a similarly named record.
 

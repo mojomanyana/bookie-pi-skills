@@ -1,5 +1,9 @@
 # SPEC-003: Pi extension
 
+## Lean tool declarations — BK-055, not released
+
+Per [ADR-0025](../architecture/decisions/0025-contextual-tool-declarations.md), `bookie_search`, `bookie_remember`, `bookie_read` and `bookie_checkpoint` are declared from the first model request. `bookie_reference_read`, `bookie_task_history` and `bookie_propose_memory` remain registered with deferred exposure and callable by other tools, and are declared once a prompt or tool result names them, a non-error `bookie_search`/`bookie_read` result arrives (reference and task-history companions), one of them runs as a nested call, or the current branch already shows one of these. Activation only adds tools. `PI_BOOKIE_EAGER_TOOLS=1` declares all seven from the start; `PI_BOOKIE_DEFER_TOOLS=1` declares none. Tool descriptions omit limits the schema states; runtime validation and its fixed error text remain authoritative. See [BK-055 evidence](../planning/evidence/BK-055.md).
+
 ## Explicit choice correction — BK-054, not released
 
 Per [ADR-0023](../architecture/decisions/0023-explicit-choice-reclassification.md), an optional authenticated dashboard action can mark one exact saved item as **Not a separate decision**. An append-only, revision-bound classification removes that row from Open choices while preserving its source, all other questions and real answers. Model recall exposes separate `choiceDisposition` metadata; it never fabricates a `choiceResolution` answer. Unknown or conflicting state stays explicit. Older hosts retain existing choice controls, and historical labels are not filtered using language heuristics. See [BK-054 evidence](../planning/evidence/BK-054.md).
