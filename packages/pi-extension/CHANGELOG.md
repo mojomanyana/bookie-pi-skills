@@ -1,5 +1,11 @@
 # pi-bookie release notes
 
+## [1.4.0] - 2026-12-01
+
+- Shorter workspace-memory guidance. While workspace memory is ready, Bookie's per-request guidance keeps only rules that apply on any turn: retrieved notes are historical, when to save and recall, delivery saves, read-back honesty, recap lookup and privacy. Field limits, `nextAction`/`openChoice` use and retry rules stay in the tool declarations, and the `bookie-continuity` skill keeps the situational detail. The guidance falls from 571 to 224 o200k proxy tokens (ADR-0026).
+- On Pi hosts with structured prompt sections the guidance is its own `bookie_memory` section instead of a replacement system prompt, so Pi's prompt stays structured and a tool declared later in the session is appended instead of rewriting the request's leading message. A host without sections, or a prompt another extension already forced, still gets the text appended.
+- `bookie_search` results that include saved choices (`choiceResolution` or `choiceDisposition`) carry a fixed `choiceInterpretation` field that explains how to read them; this guidance no longer travels with every request.
+
 ## [1.3.0] - 2026-11-30
 
 - Every request declares only the four everyday tools: `bookie_search`, `bookie_read`, `bookie_remember` and `bookie_checkpoint`. `bookie_reference_read`, `bookie_task_history` and `bookie_propose_memory` stay callable by other tools, including Daddy's parent-run proxy for specialists. They are declared on the next request after a prompt or result names them, a lookup succeeds, one of them runs as a nested call, or a resumed branch already used them. Set `PI_BOOKIE_EAGER_TOOLS=1` to declare all seven from the start; `PI_BOOKIE_DEFER_TOOLS=1` still declares none (ADR-0025).

@@ -1,5 +1,9 @@
 # pi-bookie-core release notes
 
+## [1.4.0] - 2026-12-01
+
+- Companion release for pi-bookie 1.4.0: shorter workspace-memory guidance in its own prompt section and choice interpretation on search results. No core change.
+
 ## [1.3.0] - 2026-11-30
 
 - Companion release for pi-bookie 1.3.0: contextual tool declarations and shorter save and proposal descriptions. No core change.
