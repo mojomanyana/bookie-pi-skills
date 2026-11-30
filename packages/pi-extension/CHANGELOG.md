@@ -1,5 +1,10 @@
 # pi-bookie release notes
 
+## [1.3.0] - 2026-11-30
+
+- Every request declares only the four everyday tools: `bookie_search`, `bookie_read`, `bookie_remember` and `bookie_checkpoint`. `bookie_reference_read`, `bookie_task_history` and `bookie_propose_memory` stay callable by other tools, including Daddy's parent-run proxy for specialists. They are declared on the next request after a prompt or result names them, a lookup succeeds, one of them runs as a nested call, or a resumed branch already used them. Set `PI_BOOKIE_EAGER_TOOLS=1` to declare all seven from the start; `PI_BOOKIE_DEFER_TOOLS=1` still declares none (ADR-0025).
+- Shorter `bookie_remember` and `bookie_propose_memory` descriptions. Field limits stay in the schema, and a rejected save still names every limit. Bookie's share of a first request falls from 2,051 to 1,203 o200k proxy tokens.
+
 ## [1.2.1] - 2026-11-28
 
 - Keep the latest request, recent public conversation, and tool success and failure counts when distilling a checkpoint before compaction. Interactive sessions report why an automatic checkpoint was skipped.
