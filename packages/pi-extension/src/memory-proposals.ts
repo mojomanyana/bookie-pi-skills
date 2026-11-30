@@ -147,55 +147,47 @@ export function proposeMemoryTool(
     name: "bookie_propose_memory",
     label: "Bookie propose memory",
     description:
-      "Propose a bounded untrusted finding or explicit user decision for Bookie project memory, " +
-      "or accept a reconciled proposal from the coordinator for durable storage. " +
-      "Specialist proposals are reconciled only and never auto-written until the coordinator " +
-      "accepts and verifies them. With Daddy Auto on at write time, coordinator-verified " +
-      "findings and explicit user decisions save automatically; with Daddy Auto off (even " +
-      "when Bookie memory is enabled), operator confirmation is required.",
+      "Propose a bounded untrusted verified finding or explicit user decision for project memory. " +
+      "Specialist proposals are only reconciled and returned for coordinator review; nothing is saved until the coordinator accepts one. " +
+      "A coordinator save of a verified note is automatic with Daddy Auto on, otherwise it needs operator confirmation.",
     parameters: Type.Object(
       {
         title: Type.String({
           minLength: 1,
           maxLength: 120,
-          description: "Short note title (max 120 chars, single line).",
+          description: "Single line.",
         }),
         summary: Type.String({
           minLength: 1,
           maxLength: 2000,
-          description: "Concise verified finding or explicit user decision.",
         }),
-        kind: Type.Enum(["finding", "decision"], {
-          description: "Whether this is a verified finding or user decision.",
-        }),
+        kind: Type.Enum(["finding", "decision"]),
         verified: Type.Boolean({
           description:
-            "True only when backed by observed evidence or an explicit user statement.",
+            "Backed by observed evidence or an explicit user statement.",
         }),
         specialist: Type.Optional(
           Type.String({
             minLength: 1,
             maxLength: 80,
-            description: "Specialist role proposing this note, if delegated.",
+            description: "Proposing specialist role.",
           }),
         ),
         source: Type.Optional(
           Type.Enum(["specialist", "coordinator"], {
-            description:
-              "Origin of the call. Child-proxied calls are pinned to specialist and cannot self-accept.",
+            description: "Child-proxied calls are pinned to specialist.",
           }),
         ),
         coordinatorAccepted: Type.Optional(
           Type.Boolean({
             description:
-              "Set true only by the coordinator after reviewing and accepting a specialist proposal for durable storage.",
+              "Coordinator only, after reviewing a specialist proposal.",
           }),
         ),
         evidence: Type.Optional(
           Type.String({
             maxLength: 1000,
-            description:
-              "Exact file, command, or brief reference supporting it.",
+            description: "Exact supporting file, command or brief reference.",
           }),
         ),
       },
