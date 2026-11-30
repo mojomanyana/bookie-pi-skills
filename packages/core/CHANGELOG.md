@@ -1,5 +1,9 @@
 # pi-bookie-core release notes
 
+## [1.3.0] - 2026-11-30
+
+- Companion release for pi-bookie 1.3.0: contextual tool declarations and shorter save and proposal descriptions. No core change.
+
 ## [1.2.1] - 2026-11-28
 
 - Distinguish a vault directory changing during a bounded read from an invalid or unreadable scope. The extension can now retry an interrupted check while preserving the original disclosure limits.

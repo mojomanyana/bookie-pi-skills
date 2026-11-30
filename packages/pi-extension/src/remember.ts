@@ -490,15 +490,14 @@ export function rememberTool(
     name: "bookie_remember",
     label: "Remember project note",
     description:
-      "Save a bounded routine project decision or outcome as untrusted project context: title at most 120 characters, summary at most 2000 characters (4000 with evidence). For a completed task use includeEvidence for the relevant decision, research and validation receipts, before condensing the work into prose. Use nextAction (at most 240 characters) for a known work step, including already-authorized research, build or review. Save each concrete unresolved user-owned decision once. Put references to already-saved decisions in the summary, not a combined openChoice. Use openChoice only for a concrete unresolved decision the user still owns; do not ask whether to proceed with work already authorized in the current conversation. Neither field grants permission. Supply choiceOptions for real alternatives and choiceRecommendation only when a saved fact or delivered reference supports it. For a newly delivered public resource, supply deliveryUrl; it is recorded once the link appears in the finished reply. Immediate saved/already-saved replies give exact bookie_read parameters in readBack; use them when read-back is requested or needed and compare the content. Pending final-reply deliveries have no confirmed locator. Correct a pre-execution schema validation error and retry the save directly; if a save could have happened but confirmation is uncertain, recall the known note before retrying. During ordinary recall, reuse the saved receipt. Exclude personal information, private sources and credentials.",
+      "Save a bounded routine project decision or outcome as untrusted project context. Schema validation enforces the limits; correct a rejected input and retry. For a completed task, link receipts with includeEvidence. Put a known work step in nextAction; use openChoice only for a decision the user still owns, once per decision. Neither grants permission. A saved reply's readBack gives exact bookie_read parameters. If a save may have happened without confirmation, recall the note before retrying; on recall, reuse saved receipts. Exclude personal information, private sources and credentials.",
     parameters: Type.Object(
       {
         title: Type.String({ minLength: 1, maxLength: 120 }),
         summary: Type.String({
           minLength: 1,
           maxLength: 4000,
-          description:
-            "Write the outcome in a short paragraph. Limit 2000 characters, or 4000 when selecting evidence for this checkpoint. Keep source bodies in their owner's store.",
+          description: "Short paragraph; 2000 max, 4000 with evidence.",
         }),
         includeEvidence: Type.Optional(
           Type.Array(Type.Enum([...evidenceKinds]), {
@@ -506,7 +505,7 @@ export function rememberTool(
             maxItems: 3,
             uniqueItems: true,
             description:
-              "Link unique observed research, decision or validation receipts from this user request. Ambiguity returns choices before saving. A command result does not prove the product passed.",
+              "Link observed receipts from this request; ambiguity returns choices first.",
           }),
         ),
         evidenceCallIds: Type.Optional(
@@ -515,7 +514,7 @@ export function rememberTool(
             maxItems: 6,
             uniqueItems: true,
             description:
-              "Attach exact observed Pi call IDs. A unique settled delegate operation ID from this request can also identify its call. For a narrower selection, supply just the applicable IDs.",
+              "Exact observed Pi call or settled delegate operation IDs.",
           }),
         ),
         nextAction: Type.Optional(
@@ -523,7 +522,7 @@ export function rememberTool(
             minLength: 1,
             maxLength: 240,
             description:
-              "Next known work step, including already-authorized build or review. This is remembered context, not a user choice or permission grant.",
+              "Known next work step, including already-authorized work.",
           }),
         ),
         openChoice: Type.Optional(
@@ -531,15 +530,14 @@ export function rememberTool(
             minLength: 1,
             maxLength: 240,
             description:
-              "A concrete unresolved decision still owned by the user. Omit for settled decisions and already-authorized work; put a known work step in nextAction.",
+              "Concrete unresolved user-owned decision; not for authorized work.",
           }),
         ),
         choiceOptions: Type.Optional(
           Type.Array(Type.String({ minLength: 1, maxLength: 120 }), {
             maxItems: 8,
             uniqueItems: true,
-            description:
-              "Distinct alternatives for this open choice. Omit when none have been identified.",
+            description: "Real alternatives for openChoice.",
           }),
         ),
         choiceRecommendation: Type.Optional(
@@ -550,11 +548,14 @@ export function rememberTool(
               evidence: Type.String({
                 minLength: 1,
                 maxLength: 240,
-                description:
-                  "Exact supporting quote from summary, or the exact saved deliveryUrl.",
+                description: "Exact quote from summary, or the deliveryUrl.",
               }),
             },
-            { additionalProperties: false },
+            {
+              additionalProperties: false,
+              description:
+                "Only when a saved fact or delivered URL supports it.",
+            },
           ),
         ),
         deliveryUrl: Type.Optional(
@@ -562,7 +563,7 @@ export function rememberTool(
             minLength: 1,
             maxLength: 2000,
             description:
-              "Exact public HTTPS resource you will share in your next final reply.",
+              "Public HTTPS resource you will share in the final reply; recorded once it appears there.",
           }),
         ),
       },

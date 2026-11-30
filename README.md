@@ -119,7 +119,7 @@ Bookie code and documentation are licensed under [MIT](LICENSE); see [ADR-0014](
 
 - **Passive `<project_memory>` Auto-Recall (`auto-recall.ts`):** automatically surfaces top relevant project notes at Turn 1 without burning extra tool calls.
 - **Canonical OKF Auto-Distill (`auto-distill.ts` & `/bookie-distill`):** distills durable decisions and lessons on session compaction or on demand via `/bookie-distill`, routed through your fast model tier.
-- **Contextual Deferred Tools:** Bookie's tools remain deferred on Turn 1 unless memory work is invoked, keeping baseline token overhead minimal.
+- **Contextual Tool Declarations:** `bookie_search`, `bookie_remember`, `bookie_read` and `bookie_checkpoint` are declared from Turn 1; `bookie_reference_read`, `bookie_task_history` and `bookie_propose_memory` stay callable and are declared once a prompt or result names them, a lookup succeeds, or one runs as a nested call ([ADR-0025](docs/architecture/decisions/0025-contextual-tool-declarations.md)). `PI_BOOKIE_EAGER_TOOLS=1` declares all seven from the start.
 - **Single Config (`~/.pi/agent/ecosystem.json`):** configure `models.fast` and `bookie.{autoRecall,autoDistill}` once alongside `pi-daddy`, `principal-pi-skills`, `pi-scout-research`, and `skill-harness` (env vars override when set).
 
 ### Local checkpoint reliability
