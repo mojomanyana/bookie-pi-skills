@@ -1792,6 +1792,14 @@ test("saving a chosen or typed answer closes only its exact note and a fresh Pi 
   assert.equal(discovered.complete, true);
   assert.equal(discovered.results.length, 1);
   assert.equal(discovered.results[0].choiceResolution.answer, typed.answer);
+  // Choice interpretation moved from the readiness prompt to the results that
+  // carry choice metadata (ADR-0026).
+  assert.match(
+    discovered.choiceInterpretation,
+    /choiceResolution is the saved answer/,
+  );
+  assert.match(discovered.choiceInterpretation, /not an answer/);
+  assert.match(discovered.choiceInterpretation, /empty task list/);
   assert.equal(
     discovered.results[0].choiceResolution.question,
     otherInfo.label,

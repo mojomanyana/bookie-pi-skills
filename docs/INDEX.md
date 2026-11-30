@@ -19,6 +19,8 @@ This page is the stable entry point for product and engineering context.
 
 - [Contextual tool declarations](architecture/decisions/0025-contextual-tool-declarations.md) — ADR-0025 / BK-055: four everyday Bookie tools declared from the first request; reference, task-history and proposal tools declared when the session needs them.
 
+- [Lean memory-readiness guidance](architecture/decisions/0026-lean-memory-readiness-guidance.md) — ADR-0026 / BK-056: the workspace-memory guidance keeps per-turn rules only, as its own prompt section; choice interpretation travels with search results.
+
 - [Public package names](architecture/decisions/0015-public-package-names.md) — owner-selected `pi-bookie` and automatic `pi-bookie-core` dependency; first release MIT0.1.0, current Pi maintenance 0.1.3 with core 0.1.0. Private root/CLI/service remain separate.
 
 - [MIT project license](architecture/decisions/0014-mit-project-license.md) — owner-selected license for Bookie code and documentation; third-party licensing and public delivery remain separate.

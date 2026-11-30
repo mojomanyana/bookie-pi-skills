@@ -1,5 +1,9 @@
 # SPEC-003: Pi extension
 
+## Lean memory-readiness guidance — BK-056, not released
+
+Per [ADR-0026](../architecture/decisions/0026-lean-memory-readiness-guidance.md), the guidance Bookie adds to each model request while managed project memory is ready keeps only per-turn rules: retrieved notes are historical and reconciled with the current request and scope, save timing and single decisions, delivery saves, read-back honesty, recap lookup, privacy, and a pointer to the `bookie-continuity` skill. Field limits and usage stay in the tool declarations. A `bookie_search` result whose matches carry choice metadata adds a fixed `choiceInterpretation`. On hosts with structured prompt sections the guidance is the `bookie_memory` section instead of a forced prompt; a host without sections, or a prompt another handler already forced, receives it as appended text. See [BK-056 evidence](../planning/evidence/BK-056.md).
+
 ## Lean tool declarations — BK-055, not released
 
 Per [ADR-0025](../architecture/decisions/0025-contextual-tool-declarations.md), `bookie_search`, `bookie_remember`, `bookie_read` and `bookie_checkpoint` are declared from the first model request. `bookie_reference_read`, `bookie_task_history` and `bookie_propose_memory` remain registered with deferred exposure and callable by other tools, and are declared once a prompt or tool result names them, a non-error `bookie_search`/`bookie_read` result arrives (reference and task-history companions), one of them runs as a nested call, or the current branch already shows one of these. Activation only adds tools. `PI_BOOKIE_EAGER_TOOLS=1` declares all seven from the start; `PI_BOOKIE_DEFER_TOOLS=1` declares none. Tool descriptions omit limits the schema states; runtime validation and its fixed error text remain authoritative. See [BK-055 evidence](../planning/evidence/BK-055.md).

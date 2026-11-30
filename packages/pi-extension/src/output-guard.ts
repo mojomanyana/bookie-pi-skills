@@ -5,6 +5,7 @@ import {
   projectChoiceMetadata,
 } from "./choice-answer.js";
 import { legacyDeliveryStatus } from "./checkpoint-evidence.js";
+import { CHOICE_INTERPRETATION } from "./memory-guidance.js";
 import { loadConcept } from "pi-bookie-core";
 import type {
   MutationDiagnostic,
@@ -199,6 +200,13 @@ export function guardBookieTool<P extends TSchema, D, S>(
           }
           filtered = {
             mode: "filesystem",
+            ...(results.some(
+              (r) =>
+                object(r) &&
+                ("choiceResolution" in r || "choiceDisposition" in r),
+            )
+              ? { choiceInterpretation: CHOICE_INTERPRETATION }
+              : {}),
             complete:
               raw.complete === true && !raw.resultsTruncated && !limited,
             results,

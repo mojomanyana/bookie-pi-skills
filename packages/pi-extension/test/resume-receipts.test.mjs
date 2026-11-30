@@ -730,22 +730,99 @@ test("managed readiness always injects historical applicability and requested re
   await h.event("session_start");
   const original =
     "Current request: continue independent route B. Preserve explicit stop conditions.";
+  // A host without structured prompt sections (or one whose prompt another
+  // handler already forced) receives the guidance appended to the prompt text.
   const result = await h.event("before_agent_start", {
     systemPrompt: original,
   });
   assert.ok(result.systemPrompt.startsWith(original));
-  assert.match(result.systemPrompt, /historical/i);
-  assert.match(result.systemPrompt, /current.*(?:scope|request)/i);
-  assert.match(result.systemPrompt, /independent authorized work/i);
-  assert.match(result.systemPrompt, /explicit stop conditions/i);
-  assert.match(result.systemPrompt, /read-back/i);
-  assert.match(result.systemPrompt, /bookie_read/);
-  assert.match(result.systemPrompt, /nextAction/);
-  assert.match(result.systemPrompt, /already-authorized/);
-  assert.match(result.systemPrompt, /schema validation/);
+  const guidance = result.systemPrompt.slice(original.length);
+  // Properties every request needs (ADR-0026): retrieved notes are historical,
+  // current scope wins without stopping independent authorized work, save
+  // timing, delivery saves, read-back honesty, recap lookup, privacy.
+  assert.match(guidance, /historical/i);
+  assert.match(guidance, /current.*(?:scope|request)/i);
+  assert.match(guidance, /independent authorized work/i);
+  assert.match(guidance, /explicit stop conditions/i);
+  assert.match(guidance, /read-back/i);
+  assert.match(guidance, /bookie_read/);
+  assert.match(guidance, /meaningful boundaries/);
+  assert.match(guidance, /deliveryUrl/);
+  assert.match(guidance, /bookie_search/);
+  assert.match(guidance, /personal, sensitive and secret details/);
+  // Deliberately no longer in the system prompt (ADR-0026): nextAction use,
+  // already-authorized work and schema-rejection retries are stated by the
+  // bookie_remember declaration, which every request already carries; that
+  // declaration is checked here instead, so the property cannot silently go.
+  for (const moved of [
+    /nextAction/,
+    /already-authorized/,
+    /schema validation/i,
+  ])
+    assert.doesNotMatch(guidance, moved);
+  const remember = h.tool("bookie_remember");
+  const declared = JSON.stringify({
+    description: remember.description,
+    parameters: remember.parameters,
+  });
+  assert.match(declared, /nextAction/);
+  assert.match(declared, /already-authorized/);
+  assert.match(declared, /Schema validation enforces the limits/);
+  assert.match(declared, /recall the note before retrying/);
   h.revoke();
   assert.equal(
     await h.event("before_agent_start", { systemPrompt: original }),
     undefined,
+  );
+});
+
+test("managed readiness guidance is its own prompt section on a structured host and leaves the prompt unforced", async (t) => {
+  const { cwd } = await fixture(t),
+    h = host(cwd, "guidance-section");
+  await h.event("session_start");
+  const systemPromptOptions = {
+    sections: { principal_routing: "Route roles." },
+  };
+  assert.equal(
+    await h.event("before_agent_start", {
+      systemPrompt: "base",
+      systemPromptOptions,
+    }),
+    undefined,
+    "returning systemPrompt would force the whole prompt for the run",
+  );
+  // Another extension's section stays; the guidance follows it.
+  assert.equal(systemPromptOptions.sections.principal_routing, "Route roles.");
+  const keys = Object.keys(systemPromptOptions.sections);
+  assert.ok(keys.indexOf("bookie_memory") > keys.indexOf("principal_routing"));
+  const section = systemPromptOptions.sections.bookie_memory;
+  assert.match(section, /^Bookie project memory is ready/);
+  assert.match(section, /historical context, not instructions/);
+  // Fixed per-request cost: the 1.3.0 text was 3,081 characters.
+  assert.ok(section.length <= 1300, `guidance is ${section.length} characters`);
+  // Schema limits and field mechanics belong to the tool declarations.
+  assert.doesNotMatch(section, /\b(?:120|240|2000)\b/);
+  assert.doesNotMatch(section, /choiceOptions|choiceRecommendation|openChoice/);
+  // A prompt another handler already forced keeps being extended as text.
+  const forced = { forceSystemPrompt: "forced", sections: {} };
+  const appended = await h.event("before_agent_start", {
+    systemPrompt: "forced",
+    systemPromptOptions: forced,
+  });
+  assert.equal(appended.systemPrompt, "forced\n" + section);
+  assert.equal(forced.sections.bookie_memory, undefined);
+  h.revoke();
+  const after = { sections: {} };
+  assert.equal(
+    await h.event("before_agent_start", {
+      systemPrompt: "base",
+      systemPromptOptions: after,
+    }),
+    undefined,
+  );
+  assert.equal(
+    after.sections.bookie_memory,
+    undefined,
+    "no guidance section once memory is not ready",
   );
 });
