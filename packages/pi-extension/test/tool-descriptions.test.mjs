@@ -27,18 +27,17 @@ test("bookie_remember keeps a short description and declares its limits in the s
   assert.ok(declaration(remember).length <= 2700, declaration(remember).length);
   // Numeric limits are not repeated in prose; the schema states them.
   assert.doesNotMatch(remember.description, /\d/u);
-  const { properties, anyOf } = remember.parameters;
+  const { properties } = remember.parameters;
   assert.equal(properties.title.maxLength, 120);
   assert.equal(properties.summary.maxLength, 4000);
   assert.equal(properties.nextAction.maxLength, 240);
   assert.equal(properties.openChoice.maxLength, 240);
   assert.equal(properties.deliveryUrl.maxLength, 2000);
-  // Without selected evidence the summary is limited to 2000 characters.
-  assert.deepEqual(anyOf, [
-    { required: ["evidenceCallIds"] },
-    { required: ["includeEvidence"] },
-    { properties: { summary: { type: "string", maxLength: 2000 } } },
-  ]);
+  // Without selected evidence the summary is limited to 2000 characters: said in its description and enforced by
+  // checkNote (resume-receipts.test.mjs), not by a top-level anyOf, which a local server did not carry over.
+  assert.match(properties.summary.description, /2000 max, 4000 with evidence/u);
+  for (const keyword of ["anyOf", "oneOf", "allOf", "not"])
+    assert.equal(remember.parameters[keyword], undefined, keyword);
   // Behavior the schema cannot express stays in the description.
   for (const phrase of [
     /untrusted/u,
@@ -52,6 +51,22 @@ test("bookie_remember keeps a short description and declares its limits in the s
     /credentials/u,
   ])
     assert.match(remember.description, phrase);
+});
+
+// Breaks if any Bookie tool's parameters gain a top-level anyOf, oneOf, allOf or not. With bookie_remember's anyOf
+// (1.4.0) every call on a local OpenAI-compatible server arrived with no arguments (551 calls in benchmark runs).
+test("no Bookie tool's parameters open with a schema combinator", () => {
+  const all = [...tools().values()];
+  assert.ok(all.length >= 3, all.length);
+  for (const tool of all) {
+    assert.equal(tool.parameters.type, "object", tool.name);
+    for (const keyword of ["anyOf", "oneOf", "allOf", "not"])
+      assert.equal(
+        tool.parameters[keyword],
+        undefined,
+        `${tool.name}: ${keyword}`,
+      );
+  }
 });
 
 test("bookie_propose_memory keeps a short description for parent and proxied child requests", () => {

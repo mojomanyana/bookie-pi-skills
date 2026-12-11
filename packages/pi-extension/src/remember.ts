@@ -568,12 +568,10 @@ export function rememberTool(
         ),
       },
       {
+        // No top-level anyOf (1.4.1): on a local OpenAI-compatible server every call arrived with no arguments while
+        // there was one, likely because the server's grammar kept only that rule. checkNote keeps the summary to
+        // 2000 characters without selected evidence.
         additionalProperties: false,
-        anyOf: [
-          { required: ["evidenceCallIds"] },
-          { required: ["includeEvidence"] },
-          { properties: { summary: { type: "string", maxLength: 2000 } } },
-        ],
       },
     ),
     async execute(callId, params, signal, _onUpdate, ctx) {

@@ -441,7 +441,7 @@ test("native summary validation stays actionable and a corrected checkpoint surv
   );
   const note = {
     title: "Repair Desk progress",
-    summary: "PRIVATE_ARGUMENT " + "x".repeat(3133),
+    summary: "PRIVATE_ARGUMENT " + "x".repeat(4100),
     nextAction: "Check the browser when available.",
   };
   let executionCount = 0;
@@ -472,14 +472,30 @@ test("native summary validation stays actionable and a corrected checkpoint surv
     };
     return { result, message };
   };
-  for (const length of [3150, 2632, 2245, 2001]) {
+  // Over 4000 characters Pi's own validation refuses the call. From 2001 to 4000 without selected evidence, Bookie's
+  // own check refuses it before saving: since 1.4.1 the schema has no top-level anyOf to say so (with one, every call
+  // on a local server arrived with no arguments).
+  for (const [length, native] of [
+    [4117, true],
+    [4001, true],
+    [3150, false],
+    [2632, false],
+    [2245, false],
+    [2001, false],
+  ]) {
     const { result, message } = await nativeCall(
       { ...note, summary: note.summary.slice(0, length) },
       `rejected-${length}`,
     );
     assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /Validation failed for tool/);
-    assert.match(result.content[0].text, /Received arguments/);
+    if (native) {
+      assert.match(result.content[0].text, /Validation failed for tool/);
+      assert.match(result.content[0].text, /Received arguments/);
+    } else
+      assert.match(
+        result.content[0].text,
+        /Bookie rejected this input before saving/,
+      );
     const filtered = await h.event("context", { messages: [message] });
     const visible = filtered.messages[0];
     assert.equal(visible.isError, true);
@@ -493,7 +509,7 @@ test("native summary validation stays actionable and a corrected checkpoint surv
       /PRIVATE|reference-only|Received arguments/,
     );
   }
-  assert.equal(executionCount, 0);
+  assert.equal(executionCount, 4, "only the calls under 4001 characters ran");
   assert.equal(
     json(await h.call("bookie_search", { query: note.title })).result.results
       .length,
@@ -505,7 +521,7 @@ test("native summary validation stays actionable and a corrected checkpoint surv
   };
   const { result } = await nativeCall(corrected, "corrected");
   const saved = receipt(result, "saved");
-  assert.equal(executionCount, 1);
+  assert.equal(executionCount, 5);
   assert.equal(
     receipt(await h.call("bookie_remember", corrected), "already saved")
       .readBack.value,

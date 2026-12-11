@@ -1,5 +1,9 @@
 # pi-bookie release notes
 
+## [1.4.1] - 2026-12-11
+
+- `bookie_remember`'s parameters no longer open with an `anyOf`. On a local OpenAI-compatible server (Qwen) every call to it in the pi-daddy benchmark runs arrived with no arguments at all: 551 calls, once 355 in one answer. The likely cause, not yet confirmed on that server, is that a server which turns a tool's schema into a grammar keeps only that top-level rule, under which no title can be written. The rule said that a summary without selected evidence is at most 2000 characters; Bookie's own check still refuses a longer one before saving, with the same message, and the field's description still says so. A test now keeps every Bookie tool's parameters free of top-level `anyOf`, `oneOf`, `allOf` and `not`.
+
 ## [1.4.0] - 2026-12-01
 
 - Shorter workspace-memory guidance. While workspace memory is ready, Bookie's per-request guidance keeps only rules that apply on any turn: retrieved notes are historical, when to save and recall, delivery saves, read-back honesty, recap lookup and privacy. Field limits, `nextAction`/`openChoice` use and retry rules stay in the tool declarations, and the `bookie-continuity` skill keeps the situational detail. The guidance falls from 571 to 224 o200k proxy tokens (ADR-0026).
