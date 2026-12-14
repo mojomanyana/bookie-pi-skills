@@ -32,6 +32,44 @@ export class ProducerReadError extends Error {
     super("Producer reference unavailable.");
   }
 }
+class UnsupportedReviewJournal extends ProducerReadError {
+  constructor() {
+    super("owner-unavailable");
+    this.message =
+      "Bookie review sync is unavailable. This Pi Daddy journal requires Linux x64. Run Pi there to capture reviews. Workspace memory settings are unchanged.";
+  }
+}
+// Daddy 2.0 reports an unsupported journal synchronously while unbound.
+// Ask for no owner so this diagnostic cannot reconcile a live runtime. Never
+// surface raw reasons, infer support from the OS, or treat a refusal as success.
+function journalUnsupported(pi: ExtensionAPI): boolean {
+  const requestId = randomUUID();
+  let unsupported = false;
+  try {
+    pi.events?.emit?.("pi-daddy:runtime-snapshot:v1", {
+      version: 1,
+      requestId,
+      sessionId: "",
+      cwd: "",
+      reply(value: unknown) {
+        if (
+          object(value) &&
+          value.version === 1 &&
+          value.requestId === requestId &&
+          value.sessionId === "" &&
+          value.cwd === "" &&
+          value.qualified === false &&
+          value.state === "unknown" &&
+          value.reason === "Error: runtime settlement requires Linux x64"
+        )
+          unsupported = true;
+      },
+    });
+  } catch {
+    return false;
+  }
+  return unsupported;
+}
 export function requestProducer(
   pi: ExtensionAPI,
   owner: { sessionId: string; cwd: string },
@@ -340,6 +378,18 @@ export function registerProducerBridge(
         action: "list",
         limit: 32,
         ...(cursor ? { cursor } : {}),
+      }).catch((error: unknown) => {
+        if (
+          page === 0 &&
+          cursor === undefined &&
+          error instanceof ProducerReadError &&
+          error.code === "owner-unavailable" &&
+          epoch === selectedEpoch &&
+          context === ctx &&
+          journalUnsupported(pi)
+        )
+          throw new UnsupportedReviewJournal();
+        throw error;
       });
       if (
         !Array.isArray(result.references) ||
@@ -417,10 +467,14 @@ export function registerProducerBridge(
         if (!(await serial(() => sync(ctx, guard, seenCursors)))) break;
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
-    })().catch(() => {
+    })().catch((error: unknown) => {
       if (current()) {
         continuation = undefined;
         try {
+          if (error instanceof UnsupportedReviewJournal) {
+            ctx.ui.notify(error.message, "info");
+            return;
+          }
           ctx.ui.notify(
             "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.",
             "warning",

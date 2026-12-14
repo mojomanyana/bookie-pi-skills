@@ -222,3 +222,108 @@ test("malformed ecosystem.json fails closed without throwing and mid-sync opt-ou
   );
   assert.equal(typeof manual, "function");
 });
+
+test("first-page sync distinguishes an unsupported Daddy journal from a failed sync", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "bookie-journal-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const run = async (failure, diagnostic) => {
+    const channels = [];
+    let manual,
+      activate,
+      bind,
+      available = false;
+    const notice = Promise.withResolvers();
+    const ctx = {
+      cwd: dir,
+      sessionManager: { getSessionId: () => "owner" },
+      ui: { notify: (msg, level) => notice.resolve({ msg, level }) },
+    };
+    registerProducerBridge(
+      {
+        on(key, fn) {
+          if (key === "session_start") bind = fn;
+        },
+        events: {
+          emit(key, r) {
+            channels.push(key);
+            if (key === "pi-daddy:runtime-snapshot:v1") {
+              r.reply({
+                version: 1,
+                requestId: r.requestId,
+                sessionId: "",
+                cwd: "",
+                qualified: false,
+                state: "unknown",
+                reason: "Error: runtime settlement requires Linux x64",
+                ...diagnostic,
+              });
+            } else if (available) {
+              r.reply({
+                ...r,
+                ok: true,
+                producerInstance: "fixture",
+                references: [],
+                uncertain: 0,
+                issues: 0,
+                complete: true,
+              });
+            } else r.reply({ ...r, ok: false, code: failure });
+          },
+        },
+      },
+      {
+        setReferenceSync(fn, start) {
+          manual = fn;
+          activate = start;
+        },
+        async referenceGrant() {
+          return {
+            project: {},
+            sensitivity: "internal",
+            assertCurrent: async () => {},
+          };
+        },
+      },
+    );
+    bind({}, ctx);
+    activate();
+    const result = await notice.promise;
+    if (result.level === "info") {
+      await assert.rejects(manual(ctx), /unavailable.*Linux x64/);
+      available = true;
+      await manual(ctx); // A compatible producer can take over without a restart.
+    }
+    return { ...result, channels };
+  };
+  // The production timeout is unref'ed. Keep this test alive for concurrent owner probes.
+  const timer = setTimeout(() => {}, 10000);
+  t.after(() => clearTimeout(timer));
+  const [unsupported, stale, unknown, refused] = await Promise.all([
+    run("owner-unavailable"),
+    run("owner-unavailable", { requestId: "wrong" }),
+    run("owner-unavailable", { reason: "PRIVATE ERROR" }),
+    run("authority"),
+  ]);
+  assert.equal(unsupported.level, "info");
+  assert.match(unsupported.msg, /unavailable.*Linux x64/);
+  assert.doesNotMatch(unsupported.msg, /complete|retry/);
+  assert.deepEqual(unsupported.channels, [
+    "pi-daddy:operation-artifacts:v1",
+    "pi-daddy:runtime-snapshot:v1",
+    "pi-daddy:operation-artifacts:v1",
+    "pi-daddy:runtime-snapshot:v1",
+    "pi-daddy:operation-artifacts:v1",
+  ]);
+  for (const notice of [stale, unknown, refused]) {
+    assert.equal(notice.level, "warning");
+    assert.match(notice.msg, /could not finish/);
+    assert.doesNotMatch(notice.msg, /PRIVATE ERROR|Linux x64/);
+  }
+  assert.deepEqual(refused.channels, ["pi-daddy:operation-artifacts:v1"]);
+});
