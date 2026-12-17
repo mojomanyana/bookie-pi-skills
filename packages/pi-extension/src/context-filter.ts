@@ -88,6 +88,14 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     string,
     { hash: string; assertCurrent: () => Promise<void> }
   >();
+  // Mark existing receipts at a real user boundary. A custom continuation
+  // should retain the same working set as its initiating request.
+  const earlier = new WeakSet<object>();
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType === "user") {
+      for (const receipt of live.values()) earlier.add(receipt);
+    }
+  });
   let epoch = 0;
   const reset = () => {
     epoch++;
@@ -208,7 +216,16 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     ) {
       live.delete(callId);
       live.set(callId, { hash: digest(result.content), assertCurrent });
-      while (live.size > 8) live.delete(live.keys().next().value!);
+      // Changing an old result alters the prompt from that point onward.
+      // Retire older receipts together to avoid rewriting it on every call.
+      if (live.size > 8) {
+        let retired = 0;
+        for (const [id, receipt] of live) {
+          if (retired === 4 || (retired > 0 && !earlier.has(receipt))) break;
+          live.delete(id);
+          retired++;
+        }
+      }
     },
     reset,
   };
