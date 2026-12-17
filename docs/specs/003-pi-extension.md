@@ -1,5 +1,9 @@
 # SPEC-003: Pi extension
 
+## Stable result history — BK-057, local candidate
+
+Keep at most eight live results. On overflow, retire the oldest result and up to three additional oldest results from previous user requests. If all eight belong to the active request, retire only the oldest. Earlier retirement can require another authorized read. Retired bodies use the existing reference-only representation. Revalidation, reset and disclosure rules remain in force. The acceptance check compares successive requests with stable permissions. Provider cache hits remain outside Bookie's control.
+
 ## Lean memory-readiness guidance — BK-056, prepared for pi-bookie 1.4.0
 
 Per [ADR-0026](../architecture/decisions/0026-lean-memory-readiness-guidance.md), the guidance Bookie adds to each model request while managed project memory is ready keeps only per-turn rules: retrieved notes are historical and reconciled with the current request and scope, save timing and single decisions, delivery saves, read-back honesty, recap lookup, privacy, and a pointer to the `bookie-continuity` skill. Field limits and usage stay in the tool declarations. A `bookie_search` result whose matches carry choice metadata adds a fixed `choiceInterpretation`. On hosts with structured prompt sections the guidance is the `bookie_memory` section instead of a forced prompt; a host without sections, or a prompt another handler already forced, receives it as appended text. See [BK-056 evidence](../planning/evidence/BK-056.md).
