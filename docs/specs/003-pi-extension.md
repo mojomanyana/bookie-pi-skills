@@ -1,6 +1,6 @@
 # SPEC-003: Pi extension
 
-## Stable result history — BK-057, local candidate
+## Stable result history — BK-057, prepared for pi-bookie 1.4.2
 
 Keep at most eight live results. On overflow, retire the oldest result and up to three additional oldest results from previous user requests. If all eight belong to the active request, retire only the oldest. Earlier retirement can require another authorized read. Retired bodies use the existing reference-only representation. Revalidation, reset and disclosure rules remain in force. The acceptance check compares successive requests with stable permissions. Provider cache hits remain outside Bookie's control.
 
