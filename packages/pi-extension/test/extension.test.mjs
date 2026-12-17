@@ -44,6 +44,17 @@ function registeredExtension() {
   const handlers = new Map();
   const commands = new Map();
   const authorized = new Map();
+  function prepareDisclosure(vault, ctx) {
+    if (typeof vault === "string" && vault !== "@" && !authorized.has(vault)) {
+      authorized.set(
+        vault,
+        authorizeDisclosure(commands, vault, ctx).catch((error) => {
+          if (error?.code !== "ENOENT") throw error;
+        }),
+      );
+    }
+    return authorized.get(vault);
+  }
   registerBookie({
     registerTool: (tool) =>
       tools.push({
@@ -51,20 +62,8 @@ function registeredExtension() {
         async execute(...args) {
           const ctx = modelContext(args[4]);
           args[4] = ctx;
-          const vault = args[1]?.vault;
-          if (
-            typeof vault === "string" &&
-            vault !== "@" &&
-            !authorized.has(vault)
-          ) {
-            authorized.set(
-              vault,
-              authorizeDisclosure(commands, vault, ctx).catch((error) => {
-                if (error?.code !== "ENOENT") throw error;
-              }),
-            );
-          }
-          if (authorized.has(vault)) await authorized.get(vault);
+          const approval = prepareDisclosure(args[1]?.vault, ctx);
+          if (approval) await approval;
           return tool.execute(...args);
         },
       }),
@@ -82,7 +81,7 @@ function registeredExtension() {
       handlers.set(event, values);
     },
   });
-  return { tools, handlers };
+  return { tools, handlers, prepareDisclosure };
 }
 
 function allHandlers(extension, name) {
@@ -1041,6 +1040,9 @@ test("early tool rejection before mocked open settles promptly without hanging",
   };
   let timer;
   try {
+    // Establish the same fixture consent before timing the tool. The open
+    // observer stays active throughout setup and the real no-UI rejection.
+    await extension.prepareDisclosure(vault, unauthorizedCtx);
     const pending = tool
       .execute(
         "early-reject",
