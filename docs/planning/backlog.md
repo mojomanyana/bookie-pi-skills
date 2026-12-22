@@ -110,7 +110,7 @@ Merged in [PR #53](https://github.com/mojomanyana/bookie-pi-skills/pull/53) afte
 
 **BK-058 - Ready, private candidate verified locally.** User request of 2026-12-21. Depends on existing managed project memory and scoped recall. SPEC-003, REQ-037, ADR-0027. Acceptance requires explicit per-session selection, no unapproved disclosure, separate write targets, source attribution and lifecycle tests. [Local evidence](evidence/BK-058.md). Unpublished.
 
-**BK-059 · Ready, verified locally.** Fix passive reminder paths per SPEC-003
+**BK-059 · Released in 1.4.3.** Fix passive reminder paths per SPEC-003
 and ADR-0020. Depends on existing managed recall and exact read receipts.
 Acceptance requires an exact first read of a saved note from its reminder,
 forced and structured prompt coverage, bounded output, rejected relative

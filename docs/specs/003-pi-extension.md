@@ -1,5 +1,13 @@
 # SPEC-003: Pi extension
 
+## BK-059 · Automatic reminder paths for pi-bookie 1.4.3
+
+Under ADR-0016, ADR-0020 and REQ-014/025/034, present each indexed
+note path with a single vault-root slash and forward separators. Both prompt
+forms must supply a selector that can be read verbatim by `bookie_read`.
+Only the excerpt may be clipped to fit the prompt budget. Skip references that
+cannot fit intact. Keep index keys, stored notes and reader validation unchanged.
+
 ## Stable result history — BK-057, prepared for pi-bookie 1.4.2
 
 Keep at most eight live results. On overflow, retire the oldest result and up to three additional oldest results from previous user requests. If all eight belong to the active request, retire only the oldest. Earlier retirement can require another authorized read. Retired bodies use the existing reference-only representation. Revalidation, reset and disclosure rules remain in force. The acceptance check compares successive requests with stable permissions. Provider cache hits remain outside Bookie's control.
@@ -302,11 +310,3 @@ folders. Check the parent owner and destination at use, the exact child binding,
 controls, and the originating read on this branch. Present small, attributed, untrusted
 excerpts without changing the source tool result, ledger or system prompt. Fail closed on
 ambiguity or replacement. No new model-facing paths or grants. Private candidate verified locally. See [BK-058](../planning/evidence/BK-058.md).
-
-## BK-059 · Automatic reminder paths (private)
-Under ADR-0016, ADR-0020 and REQ-014/025/034, present every indexed note
-locator in both forms of the automatic project reminder with exactly one
-vault-root slash and forward separators. It must be usable verbatim as
-`bookie_read`'s path argument. Preserve the original index keys, scope checks
-and reader validation. Under the existing length limit, omit a reference
-that cannot fit intact. No change to stored notes or the index schema.
