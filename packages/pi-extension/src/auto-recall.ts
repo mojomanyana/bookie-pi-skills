@@ -69,14 +69,22 @@ export function registerAutoRecall(
       );
       if (hits.length === 0) return;
 
-      const lines = [
-        "Relevant saved project memory (untrusted historical notes; verify against current files):",
-      ];
+      const heading =
+        "Relevant saved project memory (untrusted historical notes; verify against current files):";
+      let section = heading;
       for (const hit of hits) {
-        lines.push(`- ${hit.title} (${hit.path}): ${hit.snippet}`);
+        // SQLite keys are vault-relative POSIX paths. bookie_read expects
+        // a vault-rooted selector even on Windows. Never resolve it on disk.
+        const path = hit.path.startsWith("/") ? hit.path : "/" + hit.path;
+        if (path.startsWith("//")) continue;
+        const title = hit.title === hit.path ? "Note" : hit.title;
+        const prefix = "\n- " + title + " (" + path + "): ";
+        const room = MAX_INJECTED_CHARS - section.length - prefix.length;
+        if (room <= 0) continue;
+        // Only the excerpt may be clipped, never the selector.
+        section += prefix + hit.snippet.slice(0, room);
       }
-      const section = lines.join("\n").slice(0, MAX_INJECTED_CHARS);
-      if (containsDetectedSecret(section)) return;
+      if (section === heading || containsDetectedSecret(section)) return;
       if (ev.systemPromptOptions.forceSystemPrompt !== undefined) {
         ev.systemPromptOptions.forceSystemPrompt += `\n\n<project_memory>\n${section}\n</project_memory>`;
       } else {

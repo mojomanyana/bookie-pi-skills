@@ -302,3 +302,11 @@ folders. Check the parent owner and destination at use, the exact child binding,
 controls, and the originating read on this branch. Present small, attributed, untrusted
 excerpts without changing the source tool result, ledger or system prompt. Fail closed on
 ambiguity or replacement. No new model-facing paths or grants. Private candidate verified locally. See [BK-058](../planning/evidence/BK-058.md).
+
+## BK-059 · Automatic reminder paths (private)
+Under ADR-0016, ADR-0020 and REQ-014/025/034, present every indexed note
+locator in both forms of the automatic project reminder with exactly one
+vault-root slash and forward separators. It must be usable verbatim as
+`bookie_read`'s path argument. Preserve the original index keys, scope checks
+and reader validation. Under the existing length limit, omit a reference
+that cannot fit intact. No change to stored notes or the index schema.

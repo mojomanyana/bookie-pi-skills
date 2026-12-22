@@ -109,3 +109,9 @@ Merged in [PR #53](https://github.com/mojomanyana/bookie-pi-skills/pull/53) afte
 **BK-056 · Ready — lean memory-readiness guidance.** Operator request of 2026-12-01, SPEC-003 / ADR-0026; depends on BK-055 (released in pi-bookie 1.3.0). Acceptance: a recorded first request from real Pi 1.6.1 with the ecosystem packages and workspace memory on carries the guidance as a structured `bookie_memory` section of at most 1,300 characters, with no schema limits or field mechanics the declarations already state; the per-turn rules (historical notes vs. current scope and independent authorized work, save timing, delivery saves, read-back, recap lookup, privacy) remain; nextAction, already-authorized work and schema-rejection retries remain in the `bookie_remember` declaration; a search result with choice metadata carries the choice interpretation; a forced prompt or a host without sections still receives the text; a contextual tool declared later is appended without changing the first request's leading message; existing suites pass. Branch `claude/lean-memory-block-20261201`; [evidence](evidence/BK-056.md). Prepared for release as pi-bookie 1.4.0 with pi-bookie-core 1.4.0; merge and publication remain pending.
 
 **BK-058 - Ready, private candidate verified locally.** User request of 2026-12-21. Depends on existing managed project memory and scoped recall. SPEC-003, REQ-037, ADR-0027. Acceptance requires explicit per-session selection, no unapproved disclosure, separate write targets, source attribution and lifecycle tests. [Local evidence](evidence/BK-058.md). Unpublished.
+
+**BK-059 · Ready, verified locally.** Fix passive reminder paths per SPEC-003
+and ADR-0020. Depends on existing managed recall and exact read receipts.
+Acceptance requires an exact first read of a saved note from its reminder,
+forced and structured prompt coverage, bounded output, rejected relative
+selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md).
