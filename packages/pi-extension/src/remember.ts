@@ -525,7 +525,7 @@ export function rememberTool(
     name: "bookie_remember",
     label: "Remember project note",
     description:
-      "Save bounded, untrusted project context. Schema validation enforces limits. Correct rejected input and retry. Use includeEvidence for completed work, nextAction for a known step and openChoice once per user decision. None grants permission. Only a director receipt confirms tracking. Use readBack with bookie_read. If a write was uncertain, recall the note before retrying and reuse saved receipts. Exclude personal data, private sources and credentials.",
+      "Save bounded untrusted context. Schema validation enforces the limits. Correct rejected input and retry. Use includeEvidence for completed work, nextAction for a known step and openChoice once per user decision. None grants permission. Only a director receipt confirms tracking. Use readBack with bookie_read. If a write was uncertain, recall the note before retrying and reuse saved receipts. Exclude personal data, private sources and credentials.",
     parameters: Type.Object(
       {
         title: Type.String({ minLength: 1, maxLength: 120 }),
