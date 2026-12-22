@@ -236,6 +236,13 @@ function host(
       return choiceControls.at(-1);
     },
     commands,
+    async temporary(messages) {
+      for (const callback of hooks.get("context_with_system") ?? []) {
+        const response = await callback({ messages }, ctx);
+        if (response?.messages) messages = response.messages;
+      }
+      return messages;
+    },
     async event(name, payload = {}) {
       let result;
       for (const h of hooks.get(name) || []) {
@@ -2411,3 +2418,100 @@ test("verified next actions use opaque references and lose access with the Booki
   await assert.rejects(grant.resolve(saved.ref));
   await writer.event("session_shutdown");
 });
+for (const lost of [
+  "owner",
+  "source",
+  "destination",
+  "branch",
+  "anchor",
+  "private",
+]) {
+  test(
+    "private reminder stays at the current turn and disappears on changed " +
+      lost,
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "bookie-ephemeral-"));
+      const old = process.env.PI_CODING_AGENT_DIR;
+      const home = join(root, "agent"),
+        cwd = join(root, "work");
+      process.env.PI_CODING_AGENT_DIR = home;
+      t.after(async () => {
+        if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = old;
+        await rm(root, { recursive: true, force: true });
+      });
+      await mkdir(cwd);
+      await mkdir(home);
+      const writer = host(cwd, true, "write", false, { auto: true });
+      await writer.event("session_start");
+      const saved = JSON.parse(
+        await writer.call("bookie_remember", {
+          title: "Bronze railing",
+          summary: "The railing uses bronze handles.",
+        }),
+      );
+      assert.equal(saved.status, "saved");
+      await writer.event("session_shutdown");
+      const h = host(cwd, true, "read", false, { auto: true });
+      h.ctx.mode = "tui";
+      let priv = false;
+      h.events.on("principal:work-root:v1", (q) => {
+        q.installed?.();
+        if (!priv) q.allow();
+      });
+      await h.event("session_start");
+      try {
+        const turn = {
+          messageType: "user",
+          prompt: "bronze railing",
+          systemPromptOptions: { sections: {} },
+        };
+        await h.event("before_agent_start", turn);
+        assert.equal(
+          turn.systemPromptOptions.sections.project_memory,
+          undefined,
+        );
+        const messages = [
+          { role: "system", timestamp: 0 },
+          { role: "user", timestamp: 1 },
+          { role: "assistant", timestamp: 2 },
+          { role: "user", timestamp: 3 },
+        ];
+        const one = await h.temporary(messages);
+        assert.equal(messages.length, 4);
+        assert.equal(one.length, 5);
+        assert.equal(one[3].customType, "bookie-project-reminder-v1");
+        assert.ok(one[3].content.includes(saved.readBack.value));
+        assert.ok(one[3].content.includes("bronze handles"));
+        await h.event("before_agent_start", turn);
+        const two = await h.temporary([
+          ...messages,
+          { role: "user", timestamp: 4 },
+        ]);
+        assert.deepEqual(two[3], one[3]);
+        if (lost === "owner") h.revoke();
+        if (lost === "branch") await h.event("session_tree");
+        if (lost === "destination") await h.event("model_select");
+        if (lost === "private") priv = true;
+        if (lost === "anchor") messages.pop();
+        if (lost === "source") {
+          const storage = join(home, "bookie-project-memory");
+          const ledger = (await readdir(storage)).find((d) =>
+            d.startsWith("ledger-"),
+          );
+          const file = join(storage, ledger, "vault", saved.readBack.value);
+          await writeFile(
+            file,
+            (await readFile(file, "utf8")).replace(
+              "bronze handles",
+              "tin handles",
+            ),
+          );
+        }
+        assert.deepEqual(await h.temporary(messages), messages);
+      } finally {
+        await h.event("session_shutdown");
+      }
+    },
+  );
+}
