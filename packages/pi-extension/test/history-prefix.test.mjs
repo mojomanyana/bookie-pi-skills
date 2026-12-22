@@ -95,8 +95,14 @@ test("a retained follow-up locates only its exact permitted result and discloses
     kind: "operation-result",
     reference: { sha256: hash("receipt"), text: "untrusted answer" },
   };
-  const row = { project, record, sensitivity: "internal", id: hash("locator") };
+  const row = {
+    project,
+    record,
+    sensitivity: "internal",
+    id: "sha256:" + hash("locator"),
+  };
   const ticket = {
+    producerBodyClass: () => undefined,
     controls: { registrations: [row], controls: [] },
     scope: { project },
     classes: ["internal"],
@@ -113,7 +119,15 @@ test("a retained follow-up locates only its exact permitted result and discloses
   };
   const find = (a = ticket, b = evidence, c = cwd) =>
     registeredWorkResult(a, c, b);
-  assert.equal(find(), row.id);
+  assert.deepEqual(find(), { registrationId: row.id, part: "manifest" });
+  assert.deepEqual(find({ ...ticket, producerBodyClass: () => "sensitive" }), {
+    registrationId: row.id,
+    part: "manifest",
+  });
+  assert.deepEqual(find({ ...ticket, producerBodyClass: () => "internal" }), {
+    registrationId: row.id,
+    part: "final",
+  });
   for (const change of [
     { producer: "other" },
     { kind: "unknown" },

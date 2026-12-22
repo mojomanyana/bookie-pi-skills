@@ -897,14 +897,14 @@ export default function registerBookie(pi: ExtensionAPI): void {
     disclosure,
     contextFilter,
   );
-  registerFollowUp(pi, managed, authority, disclosure);
   registerAutoRecall(pi, managed, disclosure);
   registerSubprojectRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);
   // Declare everyday Bookie tools from Turn 1 in both Standard and Ambitious modes and the
   // rarely needed ones once the session shows a need (ADR-0025). Workspace trust, disclosure
   // authority, and approvals remain enforced at call time.
-  registerToolActivation(pi);
+  const offerReferenceReader = registerToolActivation(pi);
+  registerFollowUp(pi, managed, authority, disclosure, offerReferenceReader);
   pi.registerTool(defer(proposeMemoryTool(pi, managed, authority, disclosure)));
   pi.registerTool(
     defer(

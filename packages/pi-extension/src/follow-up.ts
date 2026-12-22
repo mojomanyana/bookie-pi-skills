@@ -230,7 +230,11 @@ export function registeredWorkResult(
     },
   );
   const row = matches.length === 1 ? matches[0] : undefined;
-  if (!row || !digest.test(row.id) || !ticket.classes.includes(row.sensitivity))
+  if (
+    !row ||
+    !/^sha256:[a-f0-9]{64}$/u.test(row.id) ||
+    !ticket.classes.includes(row.sensitivity)
+  )
     return;
   if (
     ticket.controls.controls.some(
@@ -241,7 +245,12 @@ export function registeredWorkResult(
     )
   )
     return;
-  return row.id;
+  const classification = ticket.producerBodyClass(row.record);
+  const part =
+    classification && ticket.classes.includes(classification)
+      ? "final"
+      : "manifest";
+  return { registrationId: row.id, part };
 }
 
 export function registerFollowUp(
@@ -249,6 +258,7 @@ export function registerFollowUp(
   managed: ReturnType<typeof createManagedMemory>,
   capture: ReturnType<typeof createCaptureAuthority>,
   disclosure: Disclosure,
+  offerReferenceReader: () => void,
 ) {
   let epoch = 0;
   const invalidate = () => {
@@ -301,7 +311,7 @@ export function registerFollowUp(
         const result = await read(ticket, ref.note);
         if (result.ref.stamp !== ref.stamp || result.ref.choice !== ref.choice)
           throw unavailable();
-        let registrationId;
+        let report;
         if (evidence) {
           const catalog = await disclosure.capture(
             ticket.root,
@@ -313,12 +323,13 @@ export function registerFollowUp(
             catalog.scope.project.uid !== ticket.scope.project.uid
           )
             throw unavailable();
-          registrationId = registeredWorkResult(catalog, cwd, evidence);
+          report = registeredWorkResult(catalog, cwd, evidence);
           await catalog.assertCurrent();
         }
         await check();
+        if (report) offerReferenceReader();
         return {
-          ...(registrationId ? { registrationId } : {}),
+          ...(report ? { report } : {}),
           path: result.path,
           title: result.title,
           nextAction: result.nextAction,
