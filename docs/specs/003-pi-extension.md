@@ -320,3 +320,7 @@ When the private adapter is available it may present the passive memory reminder
 ## Earlier folder identity on Windows · BK-063
 
 Under ADR-0022, a link in an inaccessible earlier path can cause the operating system to report a missing child. Exclude ambiguous mappings from the offered choices. When reporting an interrupted move, preserve the lock's native path separators and escape control characters. Existing terminal confirmation, recovery and access checks still apply.
+
+## Retained result locator · BK-064
+
+A current follow-up grant may resolve the local registration for an already captured worker result. Bind the project and working folder, producer, operation, originating session, execution and manifest hash. Return only a registration ID for a uniquely matching ordinary source under current recall controls. Keep the content behind the existing reference reader and destination checks. Withheld or unregistered receipts never imply success or authorize repetition. The goal store keeps only the receipt digest and generated operation key.

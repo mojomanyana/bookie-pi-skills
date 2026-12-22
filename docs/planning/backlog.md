@@ -121,3 +121,5 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 
 **BK-062 · Ready for private validation.** Under ADR-0024, preserve before and after file checkpoints in long native Windows paths using the existing private Git repository. Exercise capture, export and reopening on Windows and WSL with no change to persistent Git settings.
 **BK-063 · Ready for private validation.** Under ADR-0022, ensure a broken ancestor link cannot be mistaken for a missing earlier folder. Keep recovery assertions and the visible lock path usable on both native platforms.
+
+**BK-064 · Ready for private validation.** Depend on BK-060. After a worker finishes, resolve an exact authorized Bookie registration on a fresh turn. Missing, stale, controlled, ambiguous and unrelated registrations reveal nothing. A locator confers no permission to read the report.
