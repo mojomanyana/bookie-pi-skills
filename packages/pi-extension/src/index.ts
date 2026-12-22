@@ -1,3 +1,4 @@
+import { registerFollowUp } from "./follow-up.js";
 import { registerSubprojectRecall } from "./subproject-recall.js";
 import { createManagedMemory } from "./managed-memory.js";
 import { registerAutoRecall } from "./auto-recall.js";
@@ -896,6 +897,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
     disclosure,
     contextFilter,
   );
+  registerFollowUp(pi, managed, authority, disclosure);
   registerAutoRecall(pi, managed, disclosure);
   registerSubprojectRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);

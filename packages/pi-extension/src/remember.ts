@@ -1,3 +1,4 @@
+import { notifyWork } from "./follow-up.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -469,8 +470,14 @@ export function rememberTool(
       }
       await managed.refreshDashboard(ctx);
       await guard();
+      const director =
+        nextAction && managed.isAutoEnabled(ctx)
+          ? await notifyWork(pi, ctx, ticket, path, nextAction, guard)
+          : undefined;
+      if (nextAction) await guard();
       return {
         status: outcome,
+        ...(director ? { director } : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
           ? {

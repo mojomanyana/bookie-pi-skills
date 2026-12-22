@@ -211,7 +211,13 @@ function host(
       });
     }
   });
-  const owner = { version: 1, cwd, sessionId, isCurrent: () => enabled };
+  const owner = {
+    version: 1,
+    cwd,
+    sessionId,
+    isCurrent: () => enabled,
+    ...(capabilities.auto ? { isAutoEnabled: () => enabled } : {}),
+  };
   events.on(channel, (q) => {
     if (enabled && q.sessionId === sessionId && q.cwd === cwd) q.reply(owner);
   });
@@ -2345,4 +2351,63 @@ test("automatic project reminder reopens the exact saved note on its first path 
       await reader.event("session_shutdown");
     }
   }
+});
+
+test("verified next actions use opaque references and lose access with the Bookie owner", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-work-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "work");
+  await mkdir(cwd);
+  await mkdir(process.env.PI_CODING_AGENT_DIR);
+  const writer = host(cwd, true, "proposal", false, { auto: true });
+  writer.ctx.mode = "tui";
+  writer.events.on("principal:work-root:v1", (request) => request.allow());
+  await writer.event("session_start");
+  const note = {
+    title: "Instruments",
+    summary: "The display needs inspection.",
+    nextAction: "Inspect the gauge.",
+  };
+  const before = JSON.parse(await writer.call("bookie_remember", note));
+  assert.equal(before.director, undefined);
+  let saved;
+  writer.events.on("principal:work-consumer:v1", (q) =>
+    q.accept((scope, ref) => {
+      saved = { scope, ref };
+      return { id: "w-" + ref.note, version: 1, state: "ready" };
+    }),
+  );
+  const again = JSON.parse(await writer.call("bookie_remember", note));
+  assert.equal(again.status, "already saved");
+  assert.equal(again.director?.state, "ready");
+  assert.deepEqual(Object.keys(saved.ref).sort(), ["choice", "note", "stamp"]);
+  assert.match(saved.scope, /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(saved).includes("gauge"));
+  const open = () => {
+    let grant;
+    writer.events.emit("principal:bookie-work:v1", {
+      ctx: writer.ctx,
+      version: 1,
+      reply: (v) => {
+        grant = v;
+      },
+    });
+    return grant;
+  };
+  const grant = await open();
+  assert.equal(grant.scope, saved.scope);
+  const details = await grant.resolve(saved.ref);
+  assert.equal(details.nextAction, note.nextAction);
+  assert.equal(details.path, before.readBack.value);
+  await assert.rejects(grant.resolve({ ...saved.ref, stamp: "0".repeat(64) }));
+  await assert.rejects(grant.resolve({ ...saved.ref, note: "../elsewhere" }));
+  writer.revoke();
+  await assert.rejects(grant.resolve(saved.ref));
+  await writer.event("session_shutdown");
 });
