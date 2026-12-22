@@ -310,3 +310,9 @@ folders. Check the parent owner and destination at use, the exact child binding,
 controls, and the originating read on this branch. Present small, attributed, untrusted
 excerpts without changing the source tool result, ledger or system prompt. Fail closed on
 ambiguity or replacement. No new model-facing paths or grants. Private candidate verified locally. See [BK-058](../planning/evidence/BK-058.md).
+
+## BK-060 and BK-061 · Private ordinary Pi preview
+
+Only current, authorized and fully inspected saved notes containing a next action may yield an opaque follow-up reference. Repeated saves reconcile the same identity. The optional Director owns scheduling state. A record confers no authority to execute. Failure of an optional consumer cannot invalidate the saved note. Never interpret a prior chat as a new assignment. A current Bookie scope and the original content hash are required to present the action. An authorized child selection can expose a limited read-only status to its parent. No cross-project mutation follows from that selection.
+
+When the private adapter is available it may present the passive memory reminder transiently at the current user message boundary. Keep previous stable messages intact. Do not persist the reminder body in new session entries. Recheck the underlying source, sensitivity, destination and disclosure grant. On any doubt omit the reminder. Explicit forced prompts and other installations retain their earlier behavior.
