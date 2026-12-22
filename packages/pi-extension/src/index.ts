@@ -1,3 +1,4 @@
+import { registerSubprojectRecall } from "./subproject-recall.js";
 import { createManagedMemory } from "./managed-memory.js";
 import { registerAutoRecall } from "./auto-recall.js";
 import { registerAutoDistill } from "./auto-distill.js";
@@ -896,6 +897,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
     contextFilter,
   );
   registerAutoRecall(pi, managed, disclosure);
+  registerSubprojectRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);
   // Declare everyday Bookie tools from Turn 1 in both Standard and Ambitious modes and the
   // rarely needed ones once the session shows a need (ADR-0025). Workspace trust, disclosure

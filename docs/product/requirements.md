@@ -72,3 +72,8 @@ These requirements are authoritative. Specifications may refine them but may not
 | REQ-032 | Warm retrieval excluding external embedding latency shall target p95 below 500 milliseconds at the initial scale. |
 | REQ-033 | The canonical repository shall remain readable and valid after removal of all Bookie software. |
 | REQ-034 | Every implementation slice shall include automated success, error, and boundary-path tests. |
+
+## Private candidate
+| ID | Requirement |
+|---|---|
+| REQ-037 | An interactive trusted parent using Auto may request bounded read-only historical context from one named, existing child project after a successful file read and explicit terminal consent for this session and model. Bookie must recheck both scopes, suppress excluded material and preserve separate write targets. See ADR-0027. |

@@ -294,3 +294,11 @@ When Principal declares a named Bookie checkpoint during the current request, a 
 An authorized exact read of that checkpoint supplies read-only Principal status arguments. A new conversation and a fresh Pi process in the same workspace and profile use the same stored identifiers. Older notes remain readable with the evidence they originally saved. Reading a checkpoint never starts a check, researcher, reviewer or delivery.
 
 A routine save during a single active delivery may also carry its history when the model omitted a named checkpoint criterion. Multiple deliveries or a different explicitly named checkpoint disable this fallback. A settled producer operation identifier can select its unique observed result in the current request. A legacy note with one exact delivery ID and a Pi-generated session identifier supplies a read-only lookup hint. Principal verifies the original workspace and task before returning status.
+
+## BK-058 - Private subproject recall candidate
+REQ-024/025/026/027/037 and [ADR-0027](../architecture/decisions/0027-subproject-recall.md).
+Offer eligible child memory automatically, require terminal selection and default to separate
+folders. Check the parent owner and destination at use, the exact child binding, project and
+controls, and the originating read on this branch. Present small, attributed, untrusted
+excerpts without changing the source tool result, ledger or system prompt. Fail closed on
+ambiguity or replacement. No new model-facing paths or grants. Private candidate verified locally. See [BK-058](../planning/evidence/BK-058.md).

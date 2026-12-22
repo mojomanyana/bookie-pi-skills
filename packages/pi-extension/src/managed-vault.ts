@@ -13,9 +13,18 @@ import {
   rm,
   unlink,
 } from "node:fs/promises";
-import { basename, join, relative, isAbsolute, sep } from "node:path";
+import {
+  basename,
+  join,
+  relative,
+  isAbsolute,
+  sep,
+  dirname,
+  resolve,
+} from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
+  containsDetectedSecret,
   initializeRecallState,
   readRecallState,
   RECALL_MARKER_FILE,
@@ -1106,4 +1115,70 @@ export async function reattachMovedProject(
         : {}),
     };
   });
+}
+
+// Read-only lookup. Never use openManagedVault for a child: it can create a
+// binding, seed a vault or update location evidence. File contents are irrelevant.
+export async function nestedBinding(
+  workspace: string,
+  input: string,
+  agentDirectory = getAgentDir(),
+) {
+  if (
+    !input ||
+    input.length > 4096 ||
+    input.split(/[\\/]/u).includes("..") ||
+    input.startsWith("//") ||
+    input.startsWith("\\\\") ||
+    input.includes("\0")
+  )
+    return;
+  const cwd = await realpath(workspace);
+  const file = resolve(cwd, input);
+  if (
+    !below(cwd, file) ||
+    dirname(file) === cwd ||
+    (await realpath(file)) !== file ||
+    !(await lstat(file)).isFile()
+  )
+    return;
+  let at = dirname(file);
+  for (let depth = 0; at !== cwd && depth < 12; depth++, at = dirname(at)) {
+    if (!below(cwd, at) || dirname(at) === at) return;
+    const label = relative(cwd, at);
+    if (
+      label.length > 176 ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label) ||
+      containsDetectedSecret(label)
+    )
+      return;
+    const found = await locate(at, agentDirectory);
+    if (found.cwd !== at) return;
+    const { store, key } = found;
+    const storeId = await directory(store, "private");
+    if (!(await pathExists(join(store, key + ".json")))) continue;
+    const selected = await readBinding(store, key);
+    async function assertCurrent() {
+      const now = await locate(found.cwd, agentDirectory);
+      if (
+        now.key !== key ||
+        now.agent !== found.agent ||
+        now.agentId !== found.agentId ||
+        (await directory(store, "private")) !== storeId ||
+        (await realpath(workspace)) !== cwd ||
+        (await readBinding(store, key)).id !== selected.id
+      )
+        throw denied();
+    }
+    return {
+      label,
+      project,
+      root: selected.root,
+      identity: key + "/" + selected.id,
+      folder: createHash("sha256")
+        .update("principal-live-folder-v1|" + found.cwd)
+        .digest("hex"),
+      assertCurrent,
+    };
+  }
 }
