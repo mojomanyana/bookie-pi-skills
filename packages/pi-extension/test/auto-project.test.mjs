@@ -221,8 +221,16 @@ function host(
   events.on(channel, (q) => {
     if (enabled && q.sessionId === sessionId && q.cwd === cwd) q.reply(owner);
   });
+  const active = [];
   registerBookie({
     events,
+    ...(capabilities.activation
+      ? {
+          getActiveTools: () => [...active],
+          setActiveTools: (names) => active.splice(0, active.length, ...names),
+          getAllTools: () => [...tools.values()],
+        }
+      : {}),
     registerTool: (t) => tools.set(t.name, t),
     registerCommand: (k, v) => commands.set(k, v),
     on: (k, h) => hooks.set(k, [...(hooks.get(k) || []), h]),
@@ -230,6 +238,7 @@ function host(
   return {
     ctx,
     events,
+    active,
     dashboards,
     dashboardRequests,
     get choiceControls() {
@@ -2373,7 +2382,10 @@ test("verified next actions use opaque references and lose access with the Booki
   const cwd = join(root, "work");
   await mkdir(cwd);
   await mkdir(process.env.PI_CODING_AGENT_DIR);
-  const writer = host(cwd, true, "proposal", false, { auto: true });
+  const writer = host(cwd, true, "proposal", false, {
+    auto: true,
+    activation: true,
+  });
   writer.ctx.mode = "tui";
   writer.events.on("principal:work-root:v1", (request) => request.allow());
   await writer.event("session_start");
@@ -2408,7 +2420,10 @@ test("verified next actions use opaque references and lose access with the Booki
     });
     return grant;
   };
+  assert.equal(writer.active.includes("bookie_reference_read"), false);
   const grant = await open();
+  assert.equal(writer.active.includes("bookie_reference_read"), true);
+  assert.equal(writer.active.includes("bookie_propose_memory"), false);
   assert.equal(grant.scope, saved.scope);
   const details = await grant.resolve(saved.ref);
   assert.equal(details.nextAction, note.nextAction);

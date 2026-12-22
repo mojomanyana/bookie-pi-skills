@@ -123,3 +123,5 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-063 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Under ADR-0022, ensure a broken ancestor link cannot be mistaken for a missing earlier folder. Keep recovery assertions and the visible lock path usable on both native platforms.
 
 **BK-064 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Depend on BK-060. After a worker finishes, resolve an exact authorized Bookie registration on a fresh turn. Missing, stale, controlled, ambiguous and unrelated registrations reveal nothing. A locator confers no permission to read the report.
+
+**BK-065 · Verified locally, private preview.** [Evidence](evidence/BK-065.md). Depend on BK-060 and BK-064. Under SPEC-003, REQ-011, ADR-0013, ADR-0020 and ADR-0028, separate the bounded, validated next-action save locators from the eight live body slots. Keep the exact replay and withdrawal checks. Check a long request, restore, conflicting IDs, oversized input, mixed tools, batch revocation and a destination change. No change to canonical memory or automatic permission.

@@ -694,7 +694,7 @@ export function rememberTool(
           ],
           details: receipt,
         };
-        filter.remember(callId, result, scope.assertCurrent);
+        filter.remember(callId, result, scope.assertCurrent, "save");
         return result;
       } catch (error) {
         if (error === invalid) throw error;

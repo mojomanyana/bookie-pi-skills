@@ -82,12 +82,78 @@ function publicFailure(message: {
   )
     return REMEMBER_SCHEMA_ERROR;
 }
+type Entry = { hash: string; assertCurrent: () => Promise<void> };
+// Only an immediate save's fixed locator fields can use the separate
+// reference window. No content, delivery details or evidence selections.
+function saveLocator(content: unknown): boolean {
+  if (
+    !Array.isArray(content) ||
+    content.length !== 1 ||
+    content[0]?.type !== "text" ||
+    Object.keys(content[0]).sort().join() !== "text,type"
+  )
+    return false;
+  const text: unknown = content[0].text;
+  if (typeof text !== "string" || Buffer.byteLength(text) > 1024) return false;
+  try {
+    const v: unknown = JSON.parse(text);
+    if (
+      !v ||
+      typeof v !== "object" ||
+      JSON.stringify(v) !== text ||
+      Object.keys(v).sort().join() !== "director,readBack,status"
+    )
+      return false;
+    const row = v as {
+      status: unknown;
+      readBack: Record<string, unknown>;
+      director: Record<string, unknown>;
+    };
+    const { readBack, director } = row;
+    if (
+      (row.status !== "saved" && row.status !== "already saved") ||
+      !readBack ||
+      Object.keys(readBack).sort().join() !== "selector,value" ||
+      readBack.selector !== "path" ||
+      typeof readBack.value !== "string" ||
+      !director ||
+      Object.keys(director).sort().join() !== "id,state,version"
+    )
+      return false;
+    const key =
+      /^\/(?:[a-zA-Z0-9_-]+\/)*activities\/note-([a-f0-9]{32})\.md$/.exec(
+        readBack.value,
+      )?.[1];
+    return (
+      !!key &&
+      director.id === "w-" + key &&
+      typeof director.version === "number" &&
+      Number.isSafeInteger(director.version) &&
+      director.version > 0 &&
+      typeof director.state === "string" &&
+      [
+        "ready",
+        "waiting",
+        "decision",
+        "replan",
+        "paused",
+        "working",
+        "check",
+        "uncertain",
+        "verified",
+        "cancelled",
+        "replaced",
+      ].includes(director.state)
+    );
+  } catch {
+    return false;
+  }
+}
 /** Filters only Bookie-owned tool results; quotations in other messages are outside this boundary. */
 export function createBookieContextFilter(pi: ExtensionAPI) {
-  const live = new Map<
-    string,
-    { hash: string; assertCurrent: () => Promise<void> }
-  >();
+  const live = new Map<string, Entry>();
+  const locators = new Map<string, Entry>();
+  const lookup = (id: string) => live.get(id) ?? locators.get(id);
   // Mark existing receipts at a real user boundary. A custom continuation
   // should retain the same working set as its initiating request.
   const earlier = new WeakSet<object>();
@@ -100,6 +166,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
   const reset = () => {
     epoch++;
     live.clear();
+    locators.clear();
   };
   pi.on("session_start", reset);
   pi.on("session_shutdown", reset);
@@ -118,6 +185,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     ) => {
       // Do not erase a new observation remembered under this ID while awaiting.
       if (live.get(callId) === entry) live.delete(callId);
+      if (locators.get(callId) === entry) locators.delete(callId);
     };
     let invalidated = false;
     for (const message of event.messages) {
@@ -140,7 +208,11 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         });
         continue;
       }
-      const entry = live.get(message.toolCallId);
+      const entry =
+        live.get(message.toolCallId) ??
+        (message.toolName === "bookie_remember" && !message.isError
+          ? locators.get(message.toolCallId)
+          : undefined);
       let valid = false;
       if (
         !invalidated &&
@@ -188,7 +260,11 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         }
       }
     }
-    if (invalidated || epoch !== selectedEpoch) {
+    if (
+      invalidated ||
+      epoch !== selectedEpoch ||
+      checked.some(({ callId, entry }) => lookup(callId) !== entry)
+    ) {
       return {
         messages: messages.map((message) => {
           if (
@@ -213,9 +289,20 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       callId: string,
       result: { content: unknown },
       assertCurrent: () => Promise<void>,
+      kind: "save" | "body" = "body",
     ) {
       live.delete(callId);
-      live.set(callId, { hash: digest(result.content), assertCurrent });
+      locators.delete(callId);
+      const entry = { hash: digest(result.content), assertCurrent };
+      if (kind === "save" && saveLocator(result.content)) {
+        locators.set(callId, entry);
+        if (locators.size > 8) {
+          const first = locators.keys().next();
+          if (!first.done) locators.delete(first.value);
+        }
+        return;
+      }
+      live.set(callId, entry);
       // Changing an old result alters the prompt from that point onward.
       // Retire older receipts together to avoid rewriting it on every call.
       if (live.size > 8) {

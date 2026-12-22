@@ -304,6 +304,10 @@ export function registerFollowUp(
       allowed();
     };
     await check();
+    // An authorized Director scope can offer a result reference on this very
+    // turn. Declare its reader before the first request, never a body grant.
+    // Explicitly deferred tools, headless or child sessions remain unchanged.
+    offerReferenceReader();
     return Object.freeze({
       scope: workScope(ticket.root, ticket.scope.project.uid),
       check,

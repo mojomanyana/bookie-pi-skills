@@ -332,3 +332,11 @@ Verified locally for private preview 96. [Checks and scope](../planning/evidence
 A current follow-up grant may resolve the local registration for an already captured worker result. Bind the project and working folder, producer, operation, originating session, execution and manifest hash. Return only a registration ID for a uniquely matching ordinary source under current recall controls. Keep the content behind the existing reference reader and destination checks. Withheld or unregistered receipts never imply success or authorize repetition. The goal store keeps only the receipt digest and generated operation key.
 
 A follow-up may wait briefly for the current session's already queued automatic metadata sync after a worker finishes. It may neither enroll a source nor initiate an extra scan to obtain a link. The wait ends on timeout or revocation and cannot turn missing evidence into a verified result.
+
+## BK-065 · Receipt stability in the private preview
+
+Verified locally in the private build. See [BK-065 evidence](../planning/evidence/BK-065.md).
+
+Keep the BK-057 limit of eight live body results. Allow a separate bounded group of at most eight small direct save locators under the same disclosure guards. A locator has only the immediate save status, the exact path to the new note and its matching Director state, version and opaque ID. Retain only its content digest and existing revalidation function in memory. Exclude evidence, text, delivery metadata, staged writes, selection requests and large responses. A locator cannot authorize a read or resolve a work item. On withdrawal or destination change, clear or suppress the same results as for a regular body. When an older locator leaves the group, return ordinary reference-only history. Keep the change within the local preview.
+
+An authorized interactive Director follow-up scope is an existing need for the result reader under ADR-0025. Declare that reader at grant acquisition so a worker settlement does not change the tool list mid-request. All actual reads still require current registry and destination authority. Respect deferred tools and private, headless, untrusted and worker contexts.
