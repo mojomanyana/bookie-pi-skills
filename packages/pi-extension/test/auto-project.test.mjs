@@ -422,7 +422,8 @@ test("native edits capture an opted-in new source file before and after, and opt
   t.after(async () => {
     if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prior;
-    await rm(root, { recursive: true, force: true });
+    // Windows can hold the temporary folder briefly after the Git child exits.
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   await Promise.all([cwd, agent].map((p) => mkdir(p, { mode: 0o700 })));
   const h = host(cwd);

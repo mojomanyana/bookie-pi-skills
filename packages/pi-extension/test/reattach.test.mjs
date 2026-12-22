@@ -817,7 +817,7 @@ test("a crash at any step of a re-attach leaves one resolving memory and is clea
         // The lock is never stolen; the message names it for the user to remove.
         await assert.rejects(
           recoverReattach(after, agent),
-          (error) => error.message.includes(JSON.stringify(lock)),
+          (error) => error.message.includes('"' + lock + '"'),
           label,
         );
         await rm(lock);
