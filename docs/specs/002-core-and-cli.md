@@ -565,4 +565,6 @@ Implement thinly in this order: load one concept, validate one concept, validate
 
 ## Private file checkpoint portability · BK-062
 
+Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
+
 Under ADR-0024, private Git calls must work when the checkpoint reference lock exceeds 260 characters on Windows. Use Git's null configuration path, disable hooks and allow long paths within each child invocation. Leave Git configuration files, the current project, approvals and repository format unchanged. A failed operation leaves its original pending checkpoint available for recovery.
