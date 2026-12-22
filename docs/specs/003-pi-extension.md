@@ -316,3 +316,7 @@ ambiguity or replacement. No new model-facing paths or grants. Private candidate
 Only current, authorized and fully inspected saved notes containing a next action may yield an opaque follow-up reference. Repeated saves reconcile the same identity. The optional Director owns scheduling state. A record confers no authority to execute. Failure of an optional consumer cannot invalidate the saved note. Never interpret a prior chat as a new assignment. A current Bookie scope and the original content hash are required to present the action. An authorized child selection can expose a limited read-only status to its parent. No cross-project mutation follows from that selection.
 
 When the private adapter is available it may present the passive memory reminder transiently at the current user message boundary. Keep previous stable messages intact. Do not persist the reminder body in new session entries. Recheck the underlying source, sensitivity, destination and disclosure grant. On any doubt omit the reminder. Explicit forced prompts and other installations retain their earlier behavior.
+
+## Earlier folder identity on Windows · BK-063
+
+Under ADR-0022, a link in an inaccessible earlier path can cause the operating system to report a missing child. Exclude ambiguous mappings from the offered choices. When reporting an interrupted move, preserve the lock's native path separators and escape control characters. Existing terminal confirmation, recovery and access checks still apply.

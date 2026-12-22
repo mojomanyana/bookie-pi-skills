@@ -118,3 +118,6 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 
 **BK-060 · Ready, private integration.** Depend on BK-058 and BK-059. Verify a saved next action before offering an opaque reference to an optional Director owner. Read and revalidate through existing Bookie controls. Exercise restart, stale notes, independent projects, disabled features and absence of the consumer.
 **BK-061 · Ready, private integration.** Depend on BK-059. Keep newly authorized passive reminders near the request while preserving the previous conversation prefix. Check loss of authority and both Pi host paths.
+
+**BK-062 · Ready for private validation.** Under ADR-0024, preserve before and after file checkpoints in long native Windows paths using the existing private Git repository. Exercise capture, export and reopening on Windows and WSL with no change to persistent Git settings.
+**BK-063 · Ready for private validation.** Under ADR-0022, ensure a broken ancestor link cannot be mistaken for a missing earlier folder. Keep recovery assertions and the visible lock path usable on both native platforms.

@@ -562,3 +562,7 @@ Implement thinly in this order: load one concept, validate one concept, validate
 ### BK-035 canonical recall observation refinement
 
 `readRecallState` success additionally returns `controlsRevision`, a derived hash of the full ordered control history and vault/schema identity. The exact whole-file `revision` remains unchanged for mutation concurrency and producer registry checks. Canonical prepared bundles use the derived history identity, so settled producer metadata registration alone does not stale canonical content. Every observation still validates the entire store; missing, corrupt, unsupported or suppressed state refuses. Legacy bundles require fresh preparation with current authority; no store migration or automatic bundle conversion occurs. See ADR-0013 and [local evidence](../planning/evidence/BK-035.md).
+
+## Private file checkpoint portability · BK-062
+
+Under ADR-0024, private Git calls must work when the checkpoint reference lock exceeds 260 characters on Windows. Use Git's null configuration path, disable hooks and allow long paths within each child invocation. Leave Git configuration files, the current project, approvals and repository format unchanged. A failed operation leaves its original pending checkpoint available for recovery.
