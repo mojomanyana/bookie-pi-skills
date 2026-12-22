@@ -324,3 +324,5 @@ Under ADR-0022, a link in an inaccessible earlier path can cause the operating s
 ## Retained result locator · BK-064
 
 A current follow-up grant may resolve the local registration for an already captured worker result. Bind the project and working folder, producer, operation, originating session, execution and manifest hash. Return only a registration ID for a uniquely matching ordinary source under current recall controls. Keep the content behind the existing reference reader and destination checks. Withheld or unregistered receipts never imply success or authorize repetition. The goal store keeps only the receipt digest and generated operation key.
+
+A follow-up may wait briefly for the current session's already queued automatic metadata sync after a worker finishes. It may neither enroll a source nor initiate an extra scan to obtain a link. The wait ends on timeout or revocation and cannot turn missing evidence into a verified result.
