@@ -55,7 +55,7 @@ test("Auto catches up on open and resume, honors Off, and keeps manual sync avai
   let granted = true,
     manual,
     activate;
-  registerProducerBridge(pi, {
+  const bridge = registerProducerBridge(pi, {
     setReferenceSync(fn, start) {
       manual = fn;
       activate = start;
@@ -86,6 +86,16 @@ test("Auto catches up on open and resume, honors Off, and keeps manual sync avai
   // A trailing manual sync drains the same serial queue, so assertions don't depend on timers.
   hooks.get("session_start")({}, ctx);
   activate();
+  assert.equal(await bridge.waitForPendingSync(ctx), true);
+  assert.equal(pages.length, 1);
+  assert.equal(
+    await bridge.waitForPendingSync({
+      ...ctx,
+      sessionManager: { getSessionId: () => "other" },
+    }),
+    false,
+  );
+  assert.equal(pages.length, 1);
   await manual(ctx);
   assert.equal(pages.length, 2);
   await writeFile(
@@ -100,6 +110,8 @@ test("Auto catches up on open and resume, honors Off, and keeps manual sync avai
     version: 1,
     reference: {},
   });
+  assert.equal(await bridge.waitForPendingSync(ctx), false);
+  assert.equal(pages.length, 2);
   await manual(ctx);
   assert.equal(pages.length, 3);
   await writeFile(
@@ -118,6 +130,11 @@ test("Auto catches up on open and resume, honors Off, and keeps manual sync avai
   granted = true;
   activate();
   await manual(ctx);
+  assert.equal(pages.length, 7);
+  const pending = bridge.waitForPendingSync(ctx);
+  hooks.get("session_shutdown")();
+  assert.equal(await pending, false);
+  assert.equal(await bridge.waitForPendingSync(ctx), false);
   assert.equal(pages.length, 7);
 });
 
