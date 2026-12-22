@@ -18,7 +18,7 @@ import {
 } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import {
   inspectConcept,
@@ -418,7 +418,7 @@ test("re-attaching moves the binding atomically: normal lookup finds it, the old
   await repository(before);
   assert.notEqual((await open(before)).root, original.root);
   assert.equal(
-    (await readdir(join(store, original.root.split("/").at(-2)))).includes(
+    (await readdir(join(store, basename(dirname(original.root))))).includes(
       "binding.next",
     ),
     false,
@@ -601,7 +601,7 @@ test("a commit that fails after the automatic memory's link was replaced restore
       },
       agent,
     ),
-    { code: "EISDIR" },
+    { code: process.platform === "win32" ? "EPERM" : "EISDIR" },
   );
   assert.equal((await open(after)).root, automatic.root);
   assert.equal((await survey(after)).current.state, "empty");
@@ -780,9 +780,11 @@ test("an earlier folder whose path cannot be checked is not offered", async (t) 
   await open(inside);
   await cp(inside, after, { recursive: true });
   await rm(holder, { recursive: true });
-  // The recorded path now runs through a symbolic-link loop: lstat fails with ELOOP.
+  // Native Windows reports ENOENT for a missing child under this link loop.
   await symlink("holder", holder);
-  await assert.rejects(lstat(inside), { code: "ELOOP" });
+  await assert.rejects(lstat(inside), {
+    code: process.platform === "win32" ? "ENOENT" : "ELOOP",
+  });
   const found = await survey(after);
   assert.deepEqual(found.candidates, []);
   assert.deepEqual(found.excluded, [
@@ -863,7 +865,7 @@ test("after a crash between the commit and removing the earlier link, the folder
   const found = await survey(b);
   assert.deepEqual(found.candidates[0].evidence, { git: false, folder: true });
   const committed = (name, args) =>
-    name === "rename" && args[1].endsWith("/binding");
+    name === "rename" && basename(args[1]) === "binding";
   assert.equal(
     await crashAfter(committed, () =>
       reattachMovedProject(found, found.candidates[0], allow, agent),

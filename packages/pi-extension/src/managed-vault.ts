@@ -667,6 +667,24 @@ const sameFile = (
   b: { dev: bigint; ino: bigint },
 ) => a.dev === b.dev && a.ino === b.ino;
 
+// A link loop can produce ENOENT for a descendant on Windows. Check the
+// closest existing ancestor before treating that failure as absence.
+async function missingLocation(previous: string, error: unknown) {
+  if (!hasCode(error, "ENOENT") && !hasCode(error, "ENOTDIR")) return false;
+  let parent = dirname(previous);
+  for (;;) {
+    try {
+      const st = await lstat(parent);
+      return !st.isSymbolicLink() && (await realpath(parent)) === parent;
+    } catch (cause) {
+      if (!hasCode(cause, "ENOENT") && !hasCode(cause, "ENOTDIR")) return false;
+      const next = dirname(parent);
+      if (next === parent) return true;
+      parent = next;
+    }
+  }
+}
+
 /**
  * Human re-attach only: earlier project memories whose recorded folder is gone
  * and that Git history or the same folder identity links to this folder.
@@ -742,10 +760,9 @@ export async function surveyMovedProjects(
             ? "aliased"
             : "present";
     } catch (error) {
-      earlier =
-        hasCode(error, "ENOENT") || hasCode(error, "ENOTDIR")
-          ? "missing"
-          : "unknown";
+      earlier = (await missingLocation(previous, error))
+        ? "missing"
+        : "unknown";
     }
     const folder = record.directory === at.cwdId;
     const history =
@@ -824,7 +841,9 @@ async function withStoreLock<T>(store: string, run: () => Promise<T>) {
     if (hasCode(error, "EEXIST"))
       throw Error(
         "Another Bookie re-attach is running or did not finish. If no Pi session is re-attaching, remove " +
-          JSON.stringify(lock) +
+          (process.platform === "win32"
+            ? JSON.stringify(lock).replaceAll("\\\\", "\\")
+            : JSON.stringify(lock)) +
           " and run /bookie-reattach again. Nothing was changed.",
         { cause: error },
       );

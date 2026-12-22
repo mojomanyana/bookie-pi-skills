@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath } from "node:fs/promises";
-import { devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 import {
@@ -202,7 +201,8 @@ async function git(
     if (key.startsWith("GIT_")) delete env[key];
   Object.assign(env, {
     GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: devNull,
+    // Git for Windows interprets its POSIX null path, unlike the Node device path.
+    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_NO_LAZY_FETCH: "1",
     GIT_ALLOW_PROTOCOL: "",
@@ -214,9 +214,10 @@ async function git(
       [
         "--no-pager",
         "-c",
-        "core.hooksPath=" + devNull,
+        "core.hooksPath=/dev/null",
         "-c",
         "gc.auto=0",
+        ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []),
         ...args,
       ],
       {

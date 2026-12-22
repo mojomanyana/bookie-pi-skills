@@ -284,3 +284,35 @@ test("replay checkpoints move atomically with owner facts and survive reopening"
   );
   assert.equal(await reopened.replayCursor(other, "pi-daddy"), 0);
 });
+
+test("a long private reference can be published and read back after reopening", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "long-checkpoint-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const parent = path.join(root, "q".repeat(Math.max(12, 164 - root.length)));
+  const vault = path.join(parent, "vault"),
+    workspace = path.join(root, "work");
+  await mkdir(vault, { recursive: true, mode: 0o700 });
+  await mkdir(workspace);
+  const assertCurrent = async () => {};
+  const scope = {
+    vault,
+    projectId: "PRJ-00000000000000000000000000",
+    assertCurrent,
+  };
+  const store = await openTaskHistory(scope),
+    task = await store.ensureSelected();
+  await writeFile(path.join(workspace, "file.txt"), "preserved");
+  const files = await captureTaskFiles(workspace, ["file.txt"], assertCurrent);
+  const id = await store.capture(task, files);
+  await publishTaskFiles(store);
+  const reopened = await openTaskHistory(scope);
+  const { checkpoints } = await reopened.bundle(task);
+  assert.equal(checkpoints[0].checkpointId, id);
+  const file = checkpoints[0].manifest.entries[0];
+  assert.equal(
+    (
+      await readTaskBlob(reopened, checkpoints[0].object, file.digest)
+    ).toString(),
+    "preserved",
+  );
+});
