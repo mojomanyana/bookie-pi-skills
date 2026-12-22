@@ -1,5 +1,9 @@
 # pi-bookie-core release notes
 
+## [1.4.3] - 2026-12-22
+
+- Companion release for pi-bookie 1.4.3. The core code and index format are unchanged.
+
 ## [1.4.2] - 2026-12-17
 
 - Companion release for pi-bookie 1.4.2. Core behavior is unchanged.

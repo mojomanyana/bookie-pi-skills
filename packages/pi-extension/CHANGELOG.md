@@ -1,5 +1,9 @@
 # pi-bookie release notes
 
+## [1.4.3] - 2026-12-22
+
+- Automatic project reminders now give `bookie_read` the full vault path, including the leading slash. Long excerpts can be shortened without leaving a partial path. Untitled notes display a single path.
+
 ## [1.4.2] - 2026-12-17
 
 - When Bookie reaches its eight-result history limit, it retires up to four older results together. This changes earlier prompt text less often. You may need to read an older note again. Permission checks and the eight-result cap still apply.

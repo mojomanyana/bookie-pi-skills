@@ -2287,3 +2287,62 @@ test("dashboard progress requires both capabilities and a live enrolled task bin
   assert.equal(await refresh(a), undefined);
   await a.event("session_shutdown");
 });
+
+test("automatic project reminder reopens the exact saved note on its first path read", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-reminder-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "workspace");
+  await mkdir(cwd);
+  await mkdir(process.env.PI_CODING_AGENT_DIR);
+  const writer = host(cwd, true, "writer");
+  await writer.event("session_start");
+  const saved = JSON.parse(
+    await writer.call("bookie_remember", {
+      title: "Cinnabar labels",
+      summary: "Use linen labels on the cinnabar bins.",
+    }),
+  );
+  assert.equal(saved.status, "saved");
+  await writer.event("session_shutdown");
+  for (const forced of [false, true]) {
+    const reader = host(cwd, true, "reader-" + forced);
+    await reader.event("session_start");
+    try {
+      const options = forced
+        ? { forceSystemPrompt: "Keep the original prompt." }
+        : { sections: { preserve: "yes" } };
+      await reader.event("before_agent_start", {
+        messageType: "user",
+        prompt: "cinnabar labels",
+        systemPromptOptions: options,
+      });
+      const body = forced
+        ? options.forceSystemPrompt
+        : options.sections.project_memory;
+      assert.ok(body);
+      if (forced) assert.ok(body.startsWith("Keep the original prompt."));
+      else assert.equal(options.sections.preserve, "yes");
+      const path = /\(([^\r\n]+\.md)\):/u.exec(body)?.[1];
+      assert.equal(path, saved.readBack.value);
+      const read = JSON.parse(
+        await reader.call("bookie_read", { selector: "path", value: path }),
+      );
+      assert.equal(read.result.source.path, path);
+      assert.match(read.result.sourceText, /linen labels/);
+      const again = { sections: {} };
+      await reader.event("before_agent_start", {
+        prompt: "cinnabar",
+        systemPromptOptions: again,
+      });
+      assert.equal(again.sections.project_memory, undefined);
+    } finally {
+      await reader.event("session_shutdown");
+    }
+  }
+});
