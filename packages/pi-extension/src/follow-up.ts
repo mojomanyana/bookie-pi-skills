@@ -199,6 +199,51 @@ export async function notifyWork(
   }
 }
 
+type Evidence = { operation: string; stamp: string };
+const digest = /^[a-f0-9]{64}$/u;
+// A private locator is useful on a later turn, but it can never authorize a
+// body read. Ordinary registry and destination checks still apply to that tool.
+export function registeredWorkResult(
+  ticket: Ticket,
+  cwd: string,
+  evidence: Evidence,
+) {
+  if (!digest.test(evidence.operation) || !digest.test(evidence.stamp)) return;
+  const matches = ticket.controls.registrations.filter(
+    ({ project, record }) => {
+      const { producer, owner, operationId, executionId, kind, reference } =
+        record;
+      return (
+        project.uid === ticket.scope.project.uid &&
+        owner.cwd === cwd &&
+        producer === "pi-daddy" &&
+        kind === "operation-result" &&
+        operationId === evidence.operation &&
+        hash([
+          "principal-result-v1",
+          operationId,
+          owner.sessionId,
+          executionId,
+          reference.sha256,
+        ]) === evidence.stamp
+      );
+    },
+  );
+  const row = matches.length === 1 ? matches[0] : undefined;
+  if (!row || !digest.test(row.id) || !ticket.classes.includes(row.sensitivity))
+    return;
+  if (
+    ticket.controls.controls.some(
+      (c) =>
+        c.project.uid === row.project.uid &&
+        c.target.kind === "producer" &&
+        c.target.registrationId === row.id,
+    )
+  )
+    return;
+  return row.id;
+}
+
 export function registerFollowUp(
   pi: ExtensionAPI,
   managed: ReturnType<typeof createManagedMemory>,
@@ -251,13 +296,29 @@ export function registerFollowUp(
     return Object.freeze({
       scope: workScope(ticket.root, ticket.scope.project.uid),
       check,
-      async resolve(ref: Ref) {
+      async resolve(ref: Ref, evidence?: Evidence) {
         allowed();
         const result = await read(ticket, ref.note);
         if (result.ref.stamp !== ref.stamp || result.ref.choice !== ref.choice)
           throw unavailable();
+        let registrationId;
+        if (evidence) {
+          const catalog = await disclosure.capture(
+            ticket.root,
+            ctx,
+            "registry",
+          );
+          if (
+            !catalog.managedWorkspace ||
+            catalog.scope.project.uid !== ticket.scope.project.uid
+          )
+            throw unavailable();
+          registrationId = registeredWorkResult(catalog, cwd, evidence);
+          await catalog.assertCurrent();
+        }
         await check();
         return {
+          ...(registrationId ? { registrationId } : {}),
           path: result.path,
           title: result.title,
           nextAction: result.nextAction,
