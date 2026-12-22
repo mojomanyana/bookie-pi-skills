@@ -48,6 +48,8 @@ export interface ProjectNote extends EvidenceSelection {
   title: string;
   summary: string;
   nextAction?: string;
+  doneWhen?: string;
+  after?: string;
   deliveryUrl?: string;
   openChoice?: string;
   choiceOptions?: string[];
@@ -63,6 +65,8 @@ function checkNote(note: ProjectNote): boolean {
         "evidenceCallIds",
         "includeEvidence",
         "nextAction",
+        "doneWhen",
+        "after",
         "deliveryUrl",
         "openChoice",
         "choiceOptions",
@@ -81,6 +85,12 @@ function checkNote(note: ProjectNote): boolean {
     !containsDetectedSecret(note.title + "\n" + note.summary) &&
     // Next actions use the same bounded, non-sensitive line shape, not choice semantics.
     (note.nextAction === undefined || validOpenChoice(note.nextAction)) &&
+    (note.doneWhen === undefined ||
+      (!!note.nextAction && validOpenChoice(note.doneWhen))) &&
+    (note.after === undefined ||
+      (!!note.nextAction &&
+        typeof note.after === "string" &&
+        /^w-[a-f0-9]{32}$/u.test(note.after))) &&
     (note.openChoice === undefined || validOpenChoice(note.openChoice)) &&
     ((note.choiceOptions === undefined &&
       note.choiceRecommendation === undefined) ||
@@ -140,7 +150,7 @@ export function rememberTool(
       delivery?: ReturnType<typeof deliveryForCheckpoint>,
     ) {
       if (!checkNote(note)) throw Error();
-      const { title, summary, deliveryUrl, nextAction } = note;
+      const { title, summary, deliveryUrl, nextAction, doneWhen, after } = note;
       const legacyChoice = markedOpenChoice(summary, true);
       const choice = note.openChoice?.trim() ?? legacyChoice;
       const guidance = note.choiceOptions?.length
@@ -317,6 +327,7 @@ export function rememberTool(
               : []),
             ...(guidance ? [{ choiceGuidance: guidance }] : []),
             ...(nextAction ? [{ nextAction }] : []),
+            ...(doneWhen || after ? [{ doneWhen, after }] : []),
             ...(attached.length || missing.length
               ? [{ evidence: attached, missing }]
               : []),
@@ -349,6 +360,14 @@ export function rememberTool(
             ...(evidenceText ? { evidence: evidenceText } : {}),
             ...(choice ? { "unresolved-work": choice } : {}),
             ...(nextAction ? { "next-action": nextAction } : {}),
+            ...(doneWhen || after
+              ? {
+                  validation: [
+                    ...(after ? ["Prerequisite " + after] : []),
+                    ...(doneWhen ? ["Required check. " + doneWhen] : []),
+                  ].join("\n"),
+                }
+              : {}),
           },
         },
         ctx.sessionManager.getSessionId(),
@@ -472,12 +491,28 @@ export function rememberTool(
       await guard();
       const director =
         nextAction && managed.isAutoEnabled(ctx)
-          ? await notifyWork(pi, ctx, ticket, path, nextAction, guard)
+          ? await notifyWork(
+              pi,
+              ctx,
+              ticket,
+              path,
+              nextAction,
+              guard,
+              doneWhen,
+              after,
+            )
           : undefined;
       if (nextAction) await guard();
       return {
         status: outcome,
-        ...(director ? { director } : {}),
+        ...(director
+          ? { director }
+          : nextAction
+            ? {
+                scheduling:
+                  "Saved in Bookie. Scheduling unconfirmed. Do not claim this task is assigned.",
+              }
+            : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
           ? {
@@ -530,6 +565,21 @@ export function rememberTool(
             maxLength: 240,
             description:
               "Known next work step, including already-authorized work.",
+          }),
+        ),
+        doneWhen: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 240,
+            description:
+              "For nextAction, the observable completion condition still to verify.",
+          }),
+        ),
+        after: Type.Optional(
+          Type.String({
+            pattern: "^w-[a-f0-9]{32}$",
+            description:
+              "For an ordered nextAction, the prerequisite's existing director.id from the same project. Wait for verification.",
           }),
         ),
         openChoice: Type.Optional(
@@ -591,6 +641,9 @@ export function rememberTool(
         if (!checkNote(params)) throw invalid;
         const note = {
           ...params,
+          ...(params.doneWhen === undefined
+            ? {}
+            : { doneWhen: params.doneWhen.trim() }),
           title: params.title.trim(),
           summary: params.summary.trim(),
           ...(params.nextAction === undefined

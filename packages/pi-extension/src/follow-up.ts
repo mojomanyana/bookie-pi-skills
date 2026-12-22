@@ -22,7 +22,7 @@ import { loadEcosystemConfig } from "./ecosystem-config.js";
 type Disclosure = ReturnType<typeof createDisclosureAuthority>;
 type Ticket = Awaited<ReturnType<Disclosure["capture"]>>;
 type Ref = { note: string; stamp: string; choice: boolean };
-type Sink = (scope: string, ref: Ref) => unknown;
+type Sink = (scope: string, ref: Ref, predecessor?: Ref) => unknown;
 const hash = (data: unknown) =>
   createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unavailable = () =>
@@ -116,13 +116,23 @@ async function read(ticket: Ticket, note: string) {
     containsDetectedSecret(title)
   )
     throw unavailable();
+  const validation = activitySections(body)?.Validation;
+  const lines =
+    validation === "No additional information recorded."
+      ? []
+      : (validation?.split("\n") ?? []);
+  const after = /^Prerequisite (w-[a-f0-9]{32})$/u.exec(lines[0] ?? "")?.[1];
+  if (after) lines.shift();
+  const doneWhen = /^Required check\. (.+)$/u.exec(lines[0] ?? "")?.[1];
+  if (doneWhen && validOpenChoice(doneWhen)) lines.shift();
+  if (lines.length) throw unavailable();
   const ref = {
     note,
     choice: !!choiceFromActivity(body),
     stamp: hash([item.source.sourceHash, item.uid]),
   };
   await ticket.assertCurrent();
-  return { ref, path, title, nextAction };
+  return { ref, path, title, nextAction, doneWhen, after };
 }
 
 export async function notifyWork(
@@ -132,6 +142,8 @@ export async function notifyWork(
   path: string,
   action: string,
   guard: () => Promise<void>,
+  doneWhen?: string,
+  after?: string,
 ) {
   try {
     if (
@@ -153,12 +165,20 @@ export async function notifyWork(
     const key = /\/note-([a-f0-9]{32})\.md$/u.exec(path)?.[1];
     if (!key) return;
     const checked = await read(ticket, key);
-    if (checked.path !== path || checked.nextAction !== action) return;
+    if (
+      checked.path !== path ||
+      checked.nextAction !== action ||
+      checked.doneWhen !== doneWhen ||
+      checked.after !== after
+    )
+      return;
+    const prior = after ? await read(ticket, after.slice(2)) : undefined;
     await guard();
     if (!enabled(pi, ctx)) return;
     const receipt = sinks[0]?.(
       workScope(ticket.root, ticket.scope.project.uid),
       Object.freeze(checked.ref),
+      prior ? Object.freeze(prior.ref) : undefined,
     );
     if (
       object(receipt) &&
@@ -241,6 +261,7 @@ export function registerFollowUp(
           path: result.path,
           title: result.title,
           nextAction: result.nextAction,
+          ...(result.doneWhen ? { doneWhen: result.doneWhen } : {}),
         };
       },
     });

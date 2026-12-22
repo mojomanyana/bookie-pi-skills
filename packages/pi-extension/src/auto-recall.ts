@@ -1,3 +1,4 @@
+import { transientRecall } from "./stable-recall.js";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,6 +34,7 @@ export function registerAutoRecall(
   managed: ReturnType<typeof createManagedMemory>,
   disclosure: ReturnType<typeof createDisclosureAuthority>,
 ): void {
+  const transient = transientRecall(pi, managed, disclosure);
   let injectedForSession: string | undefined;
 
   pi.on("session_start", () => {
@@ -52,6 +54,13 @@ export function registerAutoRecall(
       };
       if (!ev?.systemPromptOptions) return;
       const sessionId = ctx.sessionManager?.getSessionId?.() ?? ctx.cwd;
+      const managedHost = transient.availability(ctx).installed;
+      const stable =
+        managedHost && ev.systemPromptOptions.forceSystemPrompt === undefined;
+      if (managedHost && (!stable || !transient.valid(ctx))) {
+        transient.clear();
+        if (stable || !transient.valid(ctx)) return;
+      }
       if (injectedForSession === sessionId) return;
 
       const selected = await managed.get(ctx).catch(() => undefined);
@@ -68,6 +77,11 @@ export function registerAutoRecall(
         { allowedSensitivities: ["public", "internal"] },
       );
       if (hits.length === 0) return;
+      if (stable) {
+        if (await transient.bind(ctx, canonical, hits))
+          injectedForSession = sessionId;
+        return;
+      }
 
       const heading =
         "Relevant saved project memory (untrusted historical notes; verify against current files):";
