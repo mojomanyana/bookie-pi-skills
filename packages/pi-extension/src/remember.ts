@@ -505,14 +505,7 @@ export function rememberTool(
       if (nextAction) await guard();
       return {
         status: outcome,
-        ...(director
-          ? { director }
-          : nextAction
-            ? {
-                scheduling:
-                  "Saved in Bookie. Scheduling unconfirmed. Do not claim this task is assigned.",
-              }
-            : {}),
+        ...(director ? { director } : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
           ? {
@@ -532,7 +525,7 @@ export function rememberTool(
     name: "bookie_remember",
     label: "Remember project note",
     description:
-      "Save a bounded routine project decision or outcome as untrusted project context. Schema validation enforces the limits; correct a rejected input and retry. For a completed task, link receipts with includeEvidence. Put a known work step in nextAction; use openChoice only for a decision the user still owns, once per decision. Neither grants permission. A saved reply's readBack gives exact bookie_read parameters. If a save may have happened without confirmation, recall the note before retrying; on recall, reuse saved receipts. Exclude personal information, private sources and credentials.",
+      "Save bounded, untrusted project context. Schema validation enforces limits. Correct rejected input and retry. Use includeEvidence for completed work, nextAction for a known step and openChoice once per user decision. None grants permission. Only a director receipt confirms tracking. Use readBack with bookie_read. If a write was uncertain, recall the note before retrying and reuse saved receipts. Exclude personal data, private sources and credentials.",
     parameters: Type.Object(
       {
         title: Type.String({ minLength: 1, maxLength: 120 }),
@@ -571,15 +564,14 @@ export function rememberTool(
           Type.String({
             minLength: 1,
             maxLength: 240,
-            description:
-              "For nextAction, the observable completion condition still to verify.",
+            description: "Observable success condition for nextAction.",
           }),
         ),
         after: Type.Optional(
           Type.String({
             pattern: "^w-[a-f0-9]{32}$",
             description:
-              "For an ordered nextAction, the prerequisite's existing director.id from the same project. Wait for verification.",
+              "Wait for this project's prerequisite director.id to be verified.",
           }),
         ),
         openChoice: Type.Optional(
