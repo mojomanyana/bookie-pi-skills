@@ -1006,7 +1006,7 @@ test("a held re-attach lock, a changed candidate or revoked trust changes nothin
 });
 
 const owner = "pi-daddy:request-project-memory-owner-v1";
-function host(cwd, sessionId) {
+function host(cwd, sessionId, { producer = true } = {}) {
   const events = new EventEmitter(),
     tools = new Map(),
     commands = new Map(),
@@ -1025,6 +1025,27 @@ function host(cwd, sessionId) {
   events.on(owner, (q) => {
     if (q.sessionId === sessionId && q.cwd === cwd) q.reply(lease);
   });
+  // Re-attachment and review sync have separate lifetimes. In a normal
+  // empty project the owner can answer immediately with an empty page.
+  // Exercise a missing producer separately with its real timeout below.
+  if (producer)
+    events.on("pi-daddy:operation-artifacts:v1", (request) => {
+      if (
+        request.action !== "list" ||
+        request.sessionId !== sessionId ||
+        request.cwd !== cwd
+      )
+        return;
+      request.reply({
+        ...request,
+        ok: true,
+        producerInstance: "reattach-fixture",
+        references: [],
+        uncertain: 0,
+        issues: 0,
+        complete: true,
+      });
+    });
   registerBookie({
     events,
     registerTool: (tool) => tools.set(tool.name, tool),
@@ -1189,6 +1210,48 @@ test("after a move, starting a session never re-attaches; the command shows the 
   const fresh = host(after, "after-fresh");
   await fresh.event("session_start");
   assert.equal((await fresh.recent()).matchedCount, 2);
+});
+
+test("a missing review producer warns independently and does not undo a confirmed re-attachment", async (t) => {
+  const { parent } = await withAgent(t);
+  const before = await rememberedProject(parent, "original");
+  const after = join(parent, "relocated");
+  await moveAcrossVolumes(before, after);
+  const next = host(after, "missing-producer", { producer: false });
+  await next.event("session_start");
+  try {
+    assert.equal((await next.recent()).matchedCount, 0);
+    await next.reattach({ confirm: true });
+    const warning =
+      "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.";
+    const until = Date.now() + 7000;
+    while (!next.notices.includes(warning) && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(next.notices.includes(warning));
+    assert.equal(
+      next.notices.filter(
+        (line) =>
+          line ===
+          "Bookie memory from " +
+            JSON.stringify(before) +
+            " is now attached to this folder.",
+      ).length,
+      1,
+    );
+    assert.deepEqual(
+      (await next.recent()).results.map((hit) => hit.title).sort(),
+      ["Catering question", "Venue decision"],
+    );
+  } finally {
+    await next.event("session_shutdown");
+  }
+  const fresh = host(after, "check-relocated");
+  await fresh.event("session_start");
+  try {
+    assert.equal((await fresh.recent()).matchedCount, 2);
+  } finally {
+    await fresh.event("session_shutdown");
+  }
 });
 
 test("a moved folder without Git or same-folder evidence is never offered; the command says why and changes nothing", async (t) => {
