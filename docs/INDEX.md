@@ -98,3 +98,5 @@ This page is the stable entry point for product and engineering context.
 - [Private subproject recall](architecture/decisions/0027-subproject-recall.md) (ADR-0027)
 
 - [Managed identifier routing](architecture/decisions/0029-managed-identifier-routing.md) covers the private BK-066 interoperability check.
+
+- [Time-aware recall](architecture/decisions/0030-time-aware-recall.md) covers private BK-067.

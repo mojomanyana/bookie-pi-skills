@@ -13,7 +13,11 @@ import type {
 } from "pi-bookie-core";
 import type { createBookieContextFilter } from "./context-filter.js";
 import { ownerHint, type Witness, type VerifySource } from "./lookup-owner.js";
-import { managedRecall, RECALL_INPUT_ERROR } from "./managed-recall.js";
+import {
+  managedRecall,
+  managedTimeline,
+  RECALL_INPUT_ERROR,
+} from "./managed-recall.js";
 import { resolve } from "node:path";
 import {
   ProjectMemoryUnavailable,
@@ -93,6 +97,27 @@ export function guardBookieTool<P extends TSchema, D, S>(
           suppliedVault !== undefined && recall,
         );
         entered = true;
+        if (tool.name === "bookie_search" && object(values)) {
+          if (values.mode === "timeline") {
+            const { result, check, inspect } = await managedTimeline(
+              ticket,
+              values,
+              signal,
+            );
+            await check();
+            signal?.throwIfAborted();
+            const output = format(
+              "bookie_search",
+              result,
+              "filesystem",
+              result.complete,
+            );
+            contextFilter?.remember(callId, output, check, "body", inspect);
+            return output;
+          }
+          if (values.effectiveAt !== undefined || values.knownAt !== undefined)
+            throw Error(RECALL_INPUT_ERROR);
+        }
         const managedSearch =
           tool.name === "bookie_search" &&
           ticket.managedWorkspace &&

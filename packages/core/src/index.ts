@@ -205,3 +205,9 @@ export * from "./task-history.js";
 export * from "./task-history-files.js";
 export * from "./task-history-bundle.js";
 export * from "./sqlite-index.js";
+export {
+  recallTimeline,
+  type TimelineOptions,
+  type TimelineQuery,
+  type TimelineResult,
+} from "./timeline.js";

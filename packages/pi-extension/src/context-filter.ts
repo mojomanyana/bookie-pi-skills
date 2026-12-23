@@ -82,7 +82,11 @@ function publicFailure(message: {
   )
     return REMEMBER_SCHEMA_ERROR;
 }
-type Entry = { hash: string; assertCurrent: () => Promise<void> };
+type Entry = {
+  hash: string;
+  assertCurrent: () => Promise<void>;
+  inspect?: () => Promise<boolean>;
+};
 // Only an immediate save's fixed locator fields can use the separate
 // reference window. No content, delivery details or evidence selections.
 function saveLocator(content: unknown): boolean {
@@ -188,6 +192,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       if (locators.get(callId) === entry) locators.delete(callId);
     };
     let invalidated = false;
+    let expiredSource = false;
     for (const message of event.messages) {
       if (
         message.role !== "toolResult" ||
@@ -221,9 +226,17 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         digest(message.content) === entry.hash
       ) {
         try {
-          await entry.assertCurrent();
-          valid = true;
-          checked.push({ callId: message.toolCallId, entry });
+          // A timeline can prove its file changed under the same valid
+          // authority. Retire only that observation, then recheck the rest.
+          // A permission failure always throws and scrubs the entire group.
+          if (entry.inspect && !(await entry.inspect())) {
+            retire(message.toolCallId, entry);
+            expiredSource = true;
+          } else {
+            if (!entry.inspect) await entry.assertCurrent();
+            valid = true;
+            checked.push({ callId: message.toolCallId, entry });
+          }
         } catch {
           retire(message.toolCallId, entry);
           invalidated = true;
@@ -249,7 +262,11 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     }
     // A sole successful validation has no later successful read to recheck against.
     // Multiple results retain the aggregate replay; any failure or epoch change still scrubs all bodies.
-    if (!invalidated && epoch === selectedEpoch && checked.length > 1) {
+    if (
+      !invalidated &&
+      epoch === selectedEpoch &&
+      (expiredSource || checked.length > 1)
+    ) {
       for (const { callId, entry } of checked) {
         try {
           await entry.assertCurrent();
@@ -290,10 +307,15 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       result: { content: unknown },
       assertCurrent: () => Promise<void>,
       kind: "save" | "body" = "body",
+      inspect?: () => Promise<boolean>,
     ) {
       live.delete(callId);
       locators.delete(callId);
-      const entry = { hash: digest(result.content), assertCurrent };
+      const entry = {
+        hash: digest(result.content),
+        assertCurrent,
+        ...(inspect ? { inspect } : {}),
+      };
       if (kind === "save" && saveLocator(result.content)) {
         locators.set(callId, entry);
         if (locators.size > 8) {
