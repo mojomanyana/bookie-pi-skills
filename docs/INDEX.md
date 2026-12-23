@@ -96,3 +96,5 @@ This page is the stable entry point for product and engineering context.
 
 - [ADR-0022: human re-attach of moved project memory](architecture/decisions/0022-reattach-moved-project-memory.md) — terminal-only `/bookie-reattach`, location records beside the binding; legacy moves are OQ-016.
 - [Private subproject recall](architecture/decisions/0027-subproject-recall.md) (ADR-0027)
+
+- [Managed identifier routing](architecture/decisions/0029-managed-identifier-routing.md) covers the private BK-066 interoperability check.

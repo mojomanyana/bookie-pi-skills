@@ -766,7 +766,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
   );
   pi.registerTool(
     defer(
-      guardBookieTool(searchTool, disclosure, boundedResult, contextFilter),
+      guardBookieTool(searchTool, disclosure, boundedResult, contextFilter, pi),
     ),
   );
   pi.registerTool(
