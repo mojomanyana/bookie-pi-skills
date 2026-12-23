@@ -137,3 +137,7 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-070 · Verified locally, private v4 check.** [Evidence](evidence/BK-070.md). SPEC-003, following BK-032. Pi prepares summaries directly from session entries. Keep direct Bookie results and arguments out of both parts of a summary without changing saved entries. Check recovery from a current source, refusal to summarize an unsafe preparation and preservation of unrelated results.
 
 **BK-071 · Verified locally, private v4 check.** [Evidence](evidence/BK-071.md). SPEC-003, following BK-032. When a read-only worker finishes, prevent a follow-up from racing an unfinished reference save. Bound the wait. Cover ordinary completion, cancellation, disabled capture, stale sessions and loss of confirmation.
+
+**BK-072 · Verified locally, private v4 check.** [Evidence](evidence/BK-072.md). [SPEC-003](../specs/003-pi-extension.md), following BK-071. Distribute the Pi source entry, skills and standalone checkpoint helper once. Check the archive contents, host loading, direct helper import and installed consumer on both platforms. Keep the core package and local build available.
+
+**BK-073 · Verified locally, private v4 check.** [Evidence](evidence/BK-073.md). [SPEC-002](../specs/002-core-and-cli.md), following BK-029. Publish complete test process identities before the cancellation exercise observes them. Keep all product timeouts, signal checks and teardown requirements unchanged.

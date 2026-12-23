@@ -1,6 +1,6 @@
 // Test-only parser fault injection via Node's ordinary preload facility. No product bypass.
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import childProcess, { spawn } from "node:child_process";
 import { join } from "node:path";
 
@@ -57,7 +57,12 @@ yaml.parseDocument = function (source, ...args) {
         `
       const { spawn } = require('node:child_process');
       const git = spawn('git', ['hash-object', '--stdin'], { stdio: ['pipe', 'ignore', 'ignore'] });
-      git.once('spawn', () => require('node:fs').writeFileSync(${JSON.stringify(acknowledgement)}, JSON.stringify({ descendant: process.pid, git: git.pid })));
+      const { writeFileSync, renameSync } = require('node:fs');
+      const target = ${JSON.stringify(acknowledgement)};
+      git.once('spawn', () => {
+        writeFileSync(target + '.tmp', JSON.stringify({ descendant: process.pid, git: git.pid }));
+        renameSync(target + '.tmp', target);
+      });
       setInterval(() => {}, 1000);
     `,
       ],
@@ -72,10 +77,12 @@ yaml.parseDocument = function (source, ...args) {
     const owned = JSON.parse(readFileSync(acknowledgement, "utf8"));
     if (owned.descendant !== descendant.pid)
       throw new Error("fixture identity mismatch");
+    const marker = process.env.BOOKIE_TEST_MARKER;
     writeFileSync(
-      process.env.BOOKIE_TEST_MARKER,
+      marker + ".tmp",
       JSON.stringify({ parser: process.pid, ...owned }),
     );
+    renameSync(marker + ".tmp", marker);
     if (process.env.BOOKIE_TEST_FAULT === "crash") process.exit(17);
     // Synchronous and deliberately uninterruptible on this JS event loop.
     while (true)

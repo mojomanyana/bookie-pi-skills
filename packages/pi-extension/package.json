@@ -12,8 +12,8 @@
     "pi-package"
   ],
   "files": [
-    "dist/**/*.js",
-    "dist/**/*.d.ts",
+    "dist/checkpoint-metadata.js",
+    "dist/checkpoint-metadata.d.ts",
     "src",
     "skills",
     "README.md",

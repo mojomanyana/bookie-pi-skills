@@ -75,7 +75,7 @@ Or install the local package path:
 pi install ./packages/pi-extension
 ```
 
-Both the root Git manifest and local subpackage load `src/index.ts` through Pi's TypeScript loader, which maps Pi imports to the actual host (including its mutation queue). Do not load `dist/index.js` directly as a Pi entry: native compiled ESM may bypass host mapping when development dependencies are present. Pi packages are `*` host peers, never production dependencies; the development/typecheck baseline remains Pi 0.85.1, not the globally installed 1.4.0 API.
+Both the root Git manifest and local subpackage load `src/index.ts` through Pi's TypeScript loader, which maps Pi imports to the actual host (including its mutation queue). The archive ships only the standalone checkpoint metadata helper and its declaration under `dist/`. Loading a compiled entry from a development build can bypass host mapping. Pi packages are `*` host peers, never production dependencies; the development/typecheck baseline remains Pi 0.85.1, not the globally installed 1.4.0 API.
 
 Git `prepare` builds core JavaScript, declarations and schema assets only; Pi loads the extension TypeScript itself. This works with production installs that suppress host peer installation (`npm install --omit=dev --legacy-peer-deps`). Development builds still compile/typecheck the complete extension and retain `dist` declarations. Clean relocated root/local installation and independent real-host-loader create/amend/checkpoint interlocks are default tests. See [BK-026 evidence](https://github.com/mojomanyana/bookie-pi-skills/blob/main/docs/planning/evidence/BK-026.md).
 
