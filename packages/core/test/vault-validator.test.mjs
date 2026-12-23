@@ -782,7 +782,14 @@ test("manifest and reserved Markdown parsing remain bounded content failures", a
 test("canonical paths and cancellation fail without process exits", async (t) => {
   const vault = await temporaryVault(t);
   const source = join(vault, "projects/fixture/tasks/task.md");
-  const invalidPath = join(vault, "projects/fixture/tasks/bad:name.md");
+  // A colon names an alternate stream on Windows. Both characters are
+  // prohibited by the canonical concept-path grammar.
+  const invalidPath = join(
+    vault,
+    process.platform === "win32"
+      ? "projects/fixture/tasks/bad#name.md"
+      : "projects/fixture/tasks/bad:name.md",
+  );
   await cp(source, invalidPath);
   await rewriteFlowConcept(invalidPath, (frontmatter) => {
     frontmatter.bookie.uid = "TSK-00000000000000000000000009";

@@ -83,3 +83,19 @@ yaml.parseDocument = function (source, ...args) {
   }
   return parseDocument.call(this, source, ...args);
 };
+
+if (
+  process.platform === "win32" &&
+  process.env.BOOKIE_TEST_FAULT === "tree-unconfirmed"
+) {
+  // Actually stop the disposable helper. Simulate loss of confirmation only.
+  const execute = childProcess.execFile;
+  childProcess.execFile = function (file, args, options, done) {
+    if (!file.toLowerCase().endsWith("taskkill.exe"))
+      throw Error("Unexpected cleanup utility");
+    return execute(file, args, options, () =>
+      done(new Error("PRIVATE-CLEANUP-FAILURE")),
+    );
+  };
+  syncBuiltinESMExports();
+}

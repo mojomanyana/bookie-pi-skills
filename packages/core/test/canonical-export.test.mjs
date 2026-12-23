@@ -5,6 +5,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  realpath,
   readFile,
   readdir,
   rm,
@@ -20,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
 
 import { GitBatchReader, GitFailure } from "../dist/vault-git-base.js";
+import { deepCommitDirectory } from "../dist/commit-directory.js";
 
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -921,6 +923,9 @@ test("canonical export enforces output bounds and accounts for sink failure", as
   await assert.rejects(during, { name: "AbortError" });
   assert.equal(duringCalls, 0);
 
+  // Measure cancellation from the first sink invocation. Git startup time
+  // before the sink receives a write is independent of the abort deadline.
+  const entered = Promise.withResolvers();
   const stalledController = new AbortController();
   const stalledOptions = { signal: stalledController.signal };
   const stalled = exportCanonicalJsonl(
@@ -929,12 +934,28 @@ test("canonical export enforces output bounds and accounts for sink failure", as
       sourceRef: "HEAD",
       write() {
         stalledOptions.signal = undefined;
+        entered.resolve();
         stalledController.abort();
         return new Promise(() => undefined);
       },
     },
     stalledOptions,
   );
+  let startWatch;
+  try {
+    await Promise.race([
+      entered.promise,
+      stalled.then(() => assert.fail("stalled sink never called")),
+      new Promise((_, reject) => {
+        startWatch = setTimeout(
+          () => reject(Error("sink never called")),
+          10000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(startWatch);
+  }
   const stalledOutcome = await Promise.race([
     stalled.then(
       () => "resolved",
@@ -1213,6 +1234,8 @@ test("canonical export supports empty and nested commit-scoped vaults", async (t
   const index = '---\nokf_version: "0.2"\n---\n# Empty\n\n[Bundle root](/)\n';
   await writeFile(join(root, "index.md"), index);
   git(repository, ["init", "-q"]);
+  if (process.platform === "win32")
+    git(repository, ["config", "--local", "core.longpaths", "true"]);
   git(repository, ["add", "-A"]);
   git(repository, ["commit", "-q", "--no-gpg-sign", "-m", "empty vault"]);
   const commit = git(repository, ["rev-parse", "HEAD"]);
@@ -1271,6 +1294,10 @@ test("canonical export supports empty and nested commit-scoped vaults", async (t
   );
   git(repository, ["add", "-A"]);
   git(repository, ["commit", "-q", "--no-gpg-sign", "-m", "nested record"]);
+  // A similarly named file at the top level belongs to another scope.
+  await writeFile(join(repository, "project.md"), "OUTSIDE-SCOPE");
+  git(repository, ["add", "project.md"]);
+  git(repository, ["commit", "-q", "--no-gpg-sign", "-m", "unrelated file"]);
   const nested = await collectExport(root);
   assert.equal(nested.result.ok, true, JSON.stringify(nested.result));
   assert.equal(nested.result.recordCount, 1);
@@ -1283,6 +1310,17 @@ test("canonical export supports empty and nested commit-scoped vaults", async (t
   assert.equal(belowIndex.result.reason, "incomplete");
   assert.equal(belowIndex.calls, 0);
   assert.deepEqual(codes(belowIndex.result), ["VAULT-BOUNDS"]);
+  const canonical = await realpath(root);
+  const scope = await deepCommitDirectory(canonical);
+  assert.notEqual(scope.directory, canonical);
+  assert.equal(join(scope.directory, scope.suffix), canonical);
+  await scope.recheck();
+  await writeFile(join(root, ".git"), "unusable nested boundary");
+  await assert.rejects(scope.recheck(), GitFailure);
+  await assert.rejects(deepCommitDirectory(canonical), GitFailure);
+  const blocked = await collectExport(root);
+  assert.equal(blocked.result.ok, false);
+  assert.equal(blocked.calls, 0);
 });
 
 test("canonical export resolves a ref once and ignores later ref movement", async (t) => {

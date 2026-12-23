@@ -1,6 +1,7 @@
 import { execFile, fork } from "node:child_process";
 import { opendir, readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { win32 } from "node:path";
 import type {
   FilesystemSearchFilters,
   InspectConceptResult,
@@ -277,9 +278,20 @@ export async function runReadOperation<C extends ReadOperation["command"]>(
       teardownTimer = setTimeout(() => settle(new OperationError()), 1000);
       if (child.pid !== undefined) {
         if (process.platform === "win32") {
-          // Fixed OS teardown command only; never shell or caller-derived commands.
+          const systemRoot = process.env.SystemRoot;
+          // A closed or already reaped process ID is no longer our tree root.
+          if (
+            !systemRoot ||
+            !win32.isAbsolute(systemRoot) ||
+            closed ||
+            child.exitCode !== null ||
+            child.signalCode !== null
+          ) {
+            settle(new OperationError());
+            return;
+          }
           execFile(
-            "taskkill",
+            win32.join(systemRoot, "System32", "taskkill.exe"),
             ["/PID", String(child.pid), "/T", "/F"],
             { timeout: 1000, windowsHide: true },
             (error) => {

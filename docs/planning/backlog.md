@@ -129,3 +129,5 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-066 · Ready, private evaluation.** [Local checks](evidence/BK-066.md). User request of 2026-12-23. SPEC-003 and ADR-0029. Depends on shipped managed recall BK-047. Verify that only a confirmed, unchanged implicit repeat can return a typed owner reference. Explicit text search, denied output, missing integration, changed versions and mixed package versions must preserve existing behavior.
 
 **BK-067 · Ready, private experiment.** [Local checks](evidence/BK-067.md). Depends on BK-066. Read existing Activity correction and dependency links under ADR-0030. Preserve lexical behavior. Evaluate accuracy, present-day disclosure and invalidation before proposing any default.
+
+**BK-068 · Verified locally, private candidate.** [Evidence](evidence/BK-068.md). Depends on BK-029 under SPEC-002. A Windows helper can exit cleanly before tree cleanup observes it. Preserve the existing confirmation rule on all outcomes. Check committed reads through deep Windows directories without widening the selected vault. Verify both platforms and retain the negative cases.

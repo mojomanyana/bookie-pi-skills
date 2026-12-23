@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { basename, extname, relative, resolve } from "node:path";
 import test from "node:test";
 
 import { parseDocument } from "yaml";
@@ -46,7 +46,7 @@ function conceptFiles(vaultRoot) {
   return filesBelow(vaultRoot).filter(
     (path) =>
       extname(path) === ".md" &&
-      !["index.md", "log.md"].includes(path.split("/").at(-1)),
+      !["index.md", "log.md"].includes(basename(path)),
   );
 }
 
