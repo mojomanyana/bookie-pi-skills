@@ -358,3 +358,9 @@ A clean source check can establish that an old timeline result has expired while
 A new managed note represents a decision through `openChoice`. A delivered resource may supply the existing dedicated choice line. Save the structured question with its own identity. A summary, transcript or old outcome cannot restore a pending decision. Preserve historical notes and reject a mismatched retry.
 
 Query the current project's tagged questions directly. Check authority before returning even an empty list. Continue to validate answers, corrections, limits and exact sources. A scoped work owner may obtain the question for a specific authorized revision. The durable work reference carries only the ID, stamp and decision flag. A question grants no permission.
+
+## BK-070 · Summary input in private v4
+
+Pi prepares summary input separately from ordinary model context. Before native manual, threshold or overflow compaction, reduce Bookie calls and results in both summary segments to their tool identities, safe status and bounded reference guidance. Preserve other tools, messages, the original entries and the cut point. A summary may outlive the current disclosure decision. Retrieving a body again requires a current lookup. If a required preparation cannot be filtered, cancel that summary. The existing checkpoint staging and confirmation rules still apply independently.
+
+This filter covers Bookie tools in the native summary input. It cannot identify a quotation in human or assistant prose, recall old summaries, control another extension that reads the underlying entries, or retract earlier disclosures.

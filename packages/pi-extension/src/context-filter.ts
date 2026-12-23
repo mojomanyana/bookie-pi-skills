@@ -3,7 +3,10 @@ import {
   isStaticBookieErrorMessage,
   REMEMBER_SCHEMA_ERROR,
 } from "./output-guard.js";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  SessionBeforeCompactEvent,
+} from "@earendil-works/pi-coding-agent";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /** Opaque restored handles are hints only; all current authority and active-branch checks still apply. */
@@ -153,6 +156,65 @@ function saveLocator(content: unknown): boolean {
     return false;
   }
 }
+type Preparation = SessionBeforeCompactEvent["preparation"];
+type Message = Preparation["messagesToSummarize"][number];
+type Result = Extract<Message, { role: "toolResult" }>;
+
+// The receipt validates content only. Do not forward parallel payloads or nested calls.
+function view(result: Result, text?: string): Result {
+  const { role, toolName, toolCallId, isError, timestamp, usage, durationMs } =
+    result;
+  return {
+    role,
+    toolName,
+    toolCallId,
+    isError,
+    timestamp,
+    ...(usage ? { usage } : {}),
+    ...(durationMs === undefined ? {} : { durationMs }),
+    content: text === undefined ? result.content : [{ type: "text", text }],
+  };
+}
+
+// Native summary inputs bypass the ordinary context hook. A summary can outlive
+// every current grant. Replace only prepared messages, never the branch entries.
+function summaryMessage(m: Message): Message {
+  if (m.role === "toolResult" && m.toolName.startsWith("bookie_"))
+    return view(
+      m,
+      publicFailure(m) ??
+        (m.isError
+          ? "[Bookie call failed.]"
+          : "[Bookie result omitted. Check the source again before use.]"),
+    );
+  if (
+    m.role !== "assistant" ||
+    !m.content.some(
+      (b) => b.type === "toolCall" && b.name.startsWith("bookie_"),
+    )
+  )
+    return m;
+  return {
+    ...m,
+    content: m.content.map((b) =>
+      b.type === "toolCall" && b.name.startsWith("bookie_")
+        ? { type: b.type, id: b.id, name: b.name, arguments: {} }
+        : b,
+    ),
+  };
+}
+export function filterSummary(p: Preparation) {
+  for (const part of ["messagesToSummarize", "turnPrefixMessages"] as const) {
+    const current = p[part];
+    let copy: Message[] | undefined;
+    for (const [i, original] of current.entries()) {
+      const next = summaryMessage(original);
+      if (next !== original) (copy ??= current.slice())[i] = next;
+    }
+    if (copy) p[part] = copy;
+  }
+}
+
 /** Filters only Bookie-owned tool results; quotations in other messages are outside this boundary. */
 export function createBookieContextFilter(pi: ExtensionAPI) {
   const live = new Map<string, Entry>();
@@ -205,12 +267,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       // It must remain intelligible after reset/revocation without restoring data.
       const failure = publicFailure(message);
       if (failure) {
-        const { details: _details, ...rest } = message;
-        void _details;
-        messages.push({
-          ...rest,
-          content: [{ type: "text" as const, text: failure }],
-        });
+        messages.push(view(message, failure));
         continue;
       }
       const entry =
@@ -242,23 +299,9 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
           invalidated = true;
         }
       }
-      if (valid) {
-        const { details: _details, ...rest } = message;
-        void _details;
-        messages.push(rest);
-        continue;
-      }
-      const { details: _details, ...rest } = message;
-      void _details;
-      messages.push({
-        ...rest,
-        content: [
-          {
-            type: "text" as const,
-            text: referenceNotice(message.content),
-          },
-        ],
-      });
+      messages.push(
+        view(message, valid ? undefined : referenceNotice(message.content)),
+      );
     }
     // A sole successful validation has no later successful read to recheck against.
     // Multiple results retain the aggregate replay; any failure or epoch change still scrubs all bodies.
@@ -290,12 +333,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
             publicFailure(message)
           )
             return message;
-          return {
-            ...message,
-            content: [
-              { type: "text" as const, text: referenceNotice(message.content) },
-            ],
-          };
+          return view(message, referenceNotice(message.content));
         }),
       };
     }

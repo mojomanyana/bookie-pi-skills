@@ -9,7 +9,7 @@ import { registerToolActivation } from "./tool-activation.js";
 import { proposeMemoryTool } from "./memory-proposals.js";
 import { registerTaskHistory } from "./task-history.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
-import { createBookieContextFilter } from "./context-filter.js";
+import { createBookieContextFilter, filterSummary } from "./context-filter.js";
 import { registerContextConsumers } from "./context-consumers.js";
 import { registerProducerBridge } from "./producer-bridge.js";
 import { createDisclosureAuthority } from "./disclosure-authority.js";
@@ -813,6 +813,12 @@ export default function registerBookie(pi: ExtensionAPI): void {
   );
 
   pi.on("session_before_compact", async (event, ctx) => {
+    try {
+      filterSummary(event.preparation);
+    } catch {
+      // Pi otherwise continues with the original input after a handler error.
+      return { cancel: true };
+    }
     if (!ctx.hasUI) return;
     if (checkpointState === undefined) {
       ctx.ui.notify(
