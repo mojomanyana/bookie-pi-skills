@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   choiceFromActivity,
+  activitySections,
   markedOpenChoice,
   statedAlternatives,
 } from "../dist/open-choice.js";
@@ -29,11 +30,25 @@ function body(outcome, unresolvedWork = placeholder, evidence = placeholder) {
   );
 }
 
-test("legacy workshop summary exposes its explicitly marked choice without editing its record", () => {
-  assert.equal(choiceFromActivity(body(source)), choice);
+test("multiline choice records keep the same fields with either line ending", () => {
+  const text = body("Routine summary.", choice).replace(
+    "# Validation\n\n" + placeholder,
+    "# Validation\n\nPrerequisite w-" +
+      "a".repeat(32) +
+      "\nRequired check. Inspect the icon.",
+  );
+  assert.match(activitySections(text).Validation, /Required check/);
+  assert.deepEqual(
+    activitySections(text.replaceAll("\n", "\r\n")),
+    activitySections(text),
+  );
+});
+
+test("only the structured question can become a pending choice", () => {
+  assert.equal(choiceFromActivity(body(source)), undefined);
   assert.equal(
     choiceFromActivity(body("Workshop.\n\nOpen choice: " + choice)),
-    choice,
+    undefined,
   );
   assert.equal(
     choiceFromActivity(body(source, "Which local chart suits the group?")),

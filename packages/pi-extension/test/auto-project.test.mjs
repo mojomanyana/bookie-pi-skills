@@ -1073,7 +1073,7 @@ test("remember puts the user's open choice under Unresolved work, including a fi
   );
 });
 
-test("retrying a prose-only legacy Activity confirms its full old body without changing bytes", async (t) => {
+test("a prose-only body cannot replace a pending decision on retry", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bookie-legacy-choice-"));
   const agent = join(root, "agent"),
     cwd = join(root, "workspace");
@@ -1093,6 +1093,7 @@ test("retrying a prose-only legacy Activity confirms its full old body without c
   const note = {
     title: "Workshop for stargazers",
     summary: "Worked example uses a printed guide (April sky). Open: " + choice,
+    openChoice: choice,
   };
   await first.call("bookie_remember", note);
   const { result } = JSON.parse(
@@ -1117,33 +1118,10 @@ test("retrying a prose-only legacy Activity confirms its full old body without c
   await first.event("session_shutdown");
   const next = host(cwd, true, "restore");
   await next.event("session_start");
-  assert.ok(next.dashboards.at(-1).items.some((item) => item.label === choice));
-  assert.match(await next.call("bookie_remember", note), /already saved/);
-  assert.equal(await readFile(file, "utf8"), legacy);
-  const { readChoice, answerChoice } = await import("../dist/choice-answer.js");
-  const access = {
-    root: join(store, ledger, "vault"),
-    scope: { project: { path: "/projects/workspace/project.md" } },
-    allows: () => true,
-    assertCurrent: async () => {},
-  };
-  const id = next.dashboards
-    .at(-1)
-    .items.find((item) => item.label === choice).id;
-  const restored = await readChoice(access, id);
-  assert.deepEqual(restored.options, [
-    "StarDome foldout",
-    "a physical planisphere",
-  ]);
-  assert.equal(restored.recommendation, undefined);
-  assert.equal(
-    await answerChoice(
-      access,
-      { id, revision: restored.revision, answer: restored.options[0] },
-      "restore",
-    ),
-    "saved",
+  assert.ok(
+    !next.dashboards.at(-1).items.some((item) => item.label === choice),
   );
+  await assert.rejects(next.call("bookie_remember", note));
   assert.equal(await readFile(file, "utf8"), legacy);
   const modified = legacy.replace("Worked example", "Unrelated edit");
   await writeFile(file, modified);
@@ -1175,8 +1153,8 @@ test("a fresh dashboard restores only explicitly open choices from this project'
     title: "Completed setup",
     summary: "The venue is open on Saturday.",
   });
-  // Place both the tagged note and a pre-tag receipt beyond a full page of
-  // closed activities. The old receipt stores its choice inline in Outcome.
+  // Only the tagged question must survive a full page of closed activities.
+  // An old receipt with the same prose marker remains ordinary history.
   const closed = JSON.parse(
     await original.call("bookie_search", { query: "Completed setup" }),
   ).result.results[0];
@@ -1221,14 +1199,54 @@ test("a fresh dashboard restores only explicitly open choices from this project'
   const next = host(cwd, true, "new-parent");
   await next.event("session_start");
   const restored = choices(next);
-  assert.equal(restored.length, 2);
-  assert.deepEqual(
-    restored.find((row) => row.id === selected[0].id),
-    selected[0],
-  );
+  assert.deepEqual(restored, selected);
   assert.equal(
-    restored.find((row) => row.label === legacyChoice)?.state,
-    "observed",
+    restored.some((row) => row.label === legacyChoice),
+    false,
+  );
+  const { dashboardOpenChoices } =
+    await import("../dist/dashboard-open-choices.js");
+  const record = join(
+    vault,
+    "projects/workspace/activities",
+    selected[0].id.replace("open-choice-", "note-") + ".md",
+  );
+  const windowsNote = (await readFile(record, "utf8")).replace(
+    /\r?\n/gu,
+    "\r\n",
+  );
+  await writeFile(record, windowsNote);
+  const win = await dashboardOpenChoices({
+    root: vault,
+    scope: { project: { path: "/projects/workspace/project.md" } },
+    allows: () => true,
+    assertCurrent: async () => {},
+  });
+  assert.deepEqual(win.rows, selected);
+  assert.equal(win.limited, false);
+  assert.equal(await readFile(record, "utf8"), windowsNote);
+  let checks = 0;
+  await assert.rejects(
+    dashboardOpenChoices({
+      root: vault,
+      scope: { project: { path: "/projects/workspace/project.md" } },
+      allows: () => true,
+      assertCurrent: async () => {
+        if (++checks > 1) throw Error("owner revoked");
+      },
+    }),
+    /owner revoked/,
+  );
+  await assert.rejects(
+    dashboardOpenChoices({
+      root: vault,
+      scope: { project: { path: "/projects/empty/project.md" } },
+      allows: () => false,
+      assertCurrent: async () => {
+        throw Error("empty access lost");
+      },
+    }),
+    /empty access lost/,
   );
   const unrelated = host(other, true, "unrelated-parent");
   await unrelated.event("session_start");
@@ -2428,6 +2446,12 @@ test("verified next actions use opaque references and lose access with the Booki
   const details = await grant.resolve(saved.ref);
   assert.equal(details.nextAction, note.nextAction);
   assert.equal(details.path, before.readBack.value);
+  assert.equal(details.question, undefined);
+  const pending = { ...note, openChoice: "Which display do we check first?" };
+  await writer.call("bookie_remember", pending);
+  assert.equal(saved.ref.choice, true);
+  assert.ok(!JSON.stringify(saved).includes("display"));
+  assert.equal((await grant.resolve(saved.ref)).question, pending.openChoice);
   await assert.rejects(grant.resolve({ ...saved.ref, stamp: "0".repeat(64) }));
   await assert.rejects(grant.resolve({ ...saved.ref, note: "../elsewhere" }));
   writer.revoke();

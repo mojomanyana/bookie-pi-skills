@@ -23,7 +23,6 @@ import type { createBookieContextFilter } from "./context-filter.js";
 
 import {
   choiceGuidance,
-  markedOpenChoice,
   validOpenChoice,
   type ChoiceRecommendation,
 } from "./open-choice.js";
@@ -151,8 +150,7 @@ export function rememberTool(
     ) {
       if (!checkNote(note)) throw Error();
       const { title, summary, deliveryUrl, nextAction, doneWhen, after } = note;
-      const legacyChoice = markedOpenChoice(summary, true);
-      const choice = note.openChoice?.trim() ?? legacyChoice;
+      const choice = note.openChoice?.trim();
       const guidance = note.choiceOptions?.length
         ? choiceGuidance(
             note.choiceOptions,
@@ -322,9 +320,7 @@ export function rememberTool(
             summary,
             ...(delivery ? [{ delivery, unavailable }] : []),
             ...(deliveryUrl ? [deliveryUrl] : []),
-            ...(choice && choice !== legacyChoice
-              ? [{ openChoice: choice }]
-              : []),
+            ...(choice ? [{ openChoice: choice }] : []),
             ...(guidance ? [{ choiceGuidance: guidance }] : []),
             ...(nextAction ? [{ nextAction }] : []),
             ...(doneWhen || after ? [{ doneWhen, after }] : []),
@@ -425,23 +421,7 @@ export function rememberTool(
           )
         )
           throw Error();
-        const existing = loaded.concept.bodyText.trim();
-        const expected = prepared.preview.bodyText.trim();
-        if (existing === expected) return true;
-        // Before structured choices, this same content-addressed note already
-        // stored the question in Outcome. Verify its complete previous-format
-        // body before accepting a retry without mutating the immutable note.
-        const oldSection = "\n# Unresolved work\n\n";
-        if (
-          !legacyChoice ||
-          legacyChoice !== choice ||
-          existing !==
-            expected.replace(
-              oldSection + choice + "\n\n# Next action",
-              oldSection +
-                "No additional information recorded.\n\n# Next action",
-            )
-        )
+        if (loaded.concept.bodyText.trim() !== prepared.preview.bodyText.trim())
           throw Error();
         return true;
       };

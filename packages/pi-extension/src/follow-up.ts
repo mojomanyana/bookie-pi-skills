@@ -9,11 +9,7 @@ import {
   loadConcept,
   containsDetectedSecret,
 } from "pi-bookie-core";
-import {
-  activitySections,
-  choiceFromActivity,
-  validOpenChoice,
-} from "./open-choice.js";
+import { activitySections, validOpenChoice } from "./open-choice.js";
 import type { createManagedMemory } from "./managed-memory.js";
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
@@ -105,9 +101,9 @@ async function read(ticket: Ticket, note: string) {
     fields.status !== "stable"
   )
     throw unavailable();
-  const body = loaded.concept.bodyText;
+  const sections = activitySections(loaded.concept.bodyText);
   const title = fields.title,
-    nextAction = activitySections(body)?.["Next action"];
+    nextAction = sections?.["Next action"];
   if (
     !validOpenChoice(nextAction) ||
     typeof title !== "string" ||
@@ -116,7 +112,7 @@ async function read(ticket: Ticket, note: string) {
     containsDetectedSecret(title)
   )
     throw unavailable();
-  const validation = activitySections(body)?.Validation;
+  const validation = sections?.Validation;
   const lines =
     validation === "No additional information recorded."
       ? []
@@ -126,13 +122,22 @@ async function read(ticket: Ticket, note: string) {
   const doneWhen = /^Required check\. (.+)$/u.exec(lines[0] ?? "")?.[1];
   if (doneWhen && validOpenChoice(doneWhen)) lines.shift();
   if (lines.length) throw unavailable();
+  const question = sections?.["Unresolved work"];
   const ref = {
     note,
-    choice: !!choiceFromActivity(body),
+    choice: validOpenChoice(question),
     stamp: hash([item.source.sourceHash, item.uid]),
   };
   await ticket.assertCurrent();
-  return { ref, path, title, nextAction, doneWhen, after };
+  return {
+    ref,
+    path,
+    title,
+    nextAction,
+    doneWhen,
+    after,
+    question: ref.choice ? question : undefined,
+  };
 }
 
 export async function notifyWork(
@@ -344,6 +349,7 @@ export function registerFollowUp(
           path: result.path,
           title: result.title,
           nextAction: result.nextAction,
+          ...(result.question ? { question: result.question } : {}),
           ...(result.doneWhen ? { doneWhen: result.doneWhen } : {}),
         };
       },

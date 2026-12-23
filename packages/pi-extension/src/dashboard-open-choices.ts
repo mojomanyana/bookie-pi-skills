@@ -30,58 +30,41 @@ export async function dashboardOpenChoices(
   signal?: AbortSignal,
 ) {
   checkDashboardAbort(signal);
+  await access.assertCurrent();
   const project = access.scope.project.path;
-  // Short checkpoint bodies fit in the initial query. Read longer ones by exact revision within a fixed budget.
-  const filters = {
-    project,
-    type: "Activity",
-    status: "stable",
-    sensitivity: "internal",
-  };
-  const options = {
-    maxResults: 50,
-    maxTotalConceptBytes: 16 * 1024 * 1024,
-    ...(signal ? { signal } : {}),
-  };
-  const section = "\n# Unresolved work\n";
-  const search = (query: string, tag?: string) =>
-    searchVault(
-      access.root,
-      { query, filters: tag ? { ...filters, tag } : filters },
-      options,
-    );
-  const scan = await search(section);
-  if (!scan.complete) return { rows: [], limited: true };
-  const scans = [scan];
-  // An ordinary closed note has the same heading. If the general results are
-  // bounded, prioritize indexed choices and the explicit marker in old receipts.
-  const longNotes = scan.results.filter((hit) => hit.excerptTruncated).length;
-  if (scan.resultsTruncated || longNotes > maxFullReads) {
-    await access.assertCurrent();
-    const indexed = await search(section, "open-choice");
-    // Literal searches use the shared suffix so both "Open:" and "open:"
-    // forms can qualify. The Markdown parser still validates the full marker.
-    const legacyOpen = await search("pen:");
-    const legacyChoice = await search("hoice:");
-    if (!indexed.complete || !legacyOpen.complete || !legacyChoice.complete)
-      return { rows: [], limited: true };
-    scans.unshift(indexed, legacyOpen, legacyChoice);
-  }
-  // Skip settled rows in bulk, including decisions that displaced original notes
-  // in the initial page. Independently check each displayed note's exact slot.
+  const scan = await searchVault(
+    access.root,
+    {
+      query: "# Unresolved work",
+      filters: {
+        project,
+        type: "Activity",
+        status: "stable",
+        sensitivity: "internal",
+        tag: "open-choice",
+      },
+    },
+    {
+      maxResults: 50,
+      maxTotalConceptBytes: 16 * 1024 * 1024,
+      ...(signal ? { signal } : {}),
+    },
+  );
+  checkDashboardAbort(signal);
+  await access.assertCurrent();
+  if (!scan.complete || !scan.results.length)
+    return { rows: [], limited: !scan.complete || scan.resultsTruncated };
+  // Skip settled rows in bulk and verify each displayed note's exact answer slot.
   const answers = await answeredChoiceIds(access, signal);
   if (!answers.complete) return { rows: [], limited: true };
   const rows: ChoiceRow[] = [];
   let answerChecks = 0;
   const dir = posix.join(posix.dirname(project), "activities");
-  let limited = scans.some((result) => result.resultsTruncated);
-  const visited = new Set<string>();
+  let limited = scan.resultsTruncated;
   let fullReads = 0;
   let bytes = 0;
-  for (const hit of scans.flatMap((result) => result.results)) {
+  for (const hit of scan.results) {
     checkDashboardAbort(signal);
-    if (visited.has(hit.source.path)) continue;
-    visited.add(hit.source.path);
     if (!access.allows(hit) || posix.dirname(hit.source.path) !== dir) continue;
     const digest = /^note-([a-f0-9]{32})\.md$/u.exec(
       posix.basename(hit.source.path),
@@ -155,5 +138,7 @@ export async function dashboardOpenChoices(
     rows.push(row);
     bytes += size;
   }
+  checkDashboardAbort(signal);
+  await access.assertCurrent();
   return { rows, limited };
 }

@@ -352,3 +352,9 @@ Only an empty lexical scan with a current core freshness witness may support ski
 Offer `mode=timeline` on existing Bookie search. Require an exact Activity UID from a project lookup. Optional `effectiveAt` and `knownAt` are UTC. Leave existing modes and defaults unchanged. Reject mixed options, supplied vaults and unsupported cores. Do not relax project, class, revocation, host or model checks. Keep derived replies out of context when a tracked source or destination changes. A timeline never proves success or grants action authority.
 
 A clean source check can establish that an old timeline result has expired while its authority is still valid. Retire just that observation and revalidate every retained result before delivery. Revocation, any authority error, a changed epoch, or a failed final recheck still withholds all bodies. Ignore any restored text without a live receipt.
+
+## BK-069 · Current choices in v4
+
+A new managed note represents a decision through `openChoice`. A delivered resource may supply the existing dedicated choice line. Save the structured question with its own identity. A summary, transcript or old outcome cannot restore a pending decision. Preserve historical notes and reject a mismatched retry.
+
+Query the current project's tagged questions directly. Check authority before returning even an empty list. Continue to validate answers, corrections, limits and exact sources. A scoped work owner may obtain the question for a specific authorized revision. The durable work reference carries only the ID, stamp and decision flag. A question grants no permission.

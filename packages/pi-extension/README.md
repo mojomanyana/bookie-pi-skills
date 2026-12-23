@@ -157,6 +157,8 @@ When Pi shares a public learning resource or other public reference, a managed p
 
 Routine notes can include a short `nextAction` for known work still to do, such as an already-authorized independent review. It is saved under **Next action** and creates no dashboard question. Use `openChoice` only for a concrete unresolved decision the user still owns; saved text does not grant permission or settle a decision. Both fields are limited to 240 characters, alongside a 120-character title and 2000-character summary.
 
+In the private v4 build the dashboard uses structured questions. Earlier summaries remain readable. Wording in a summary alone does not schedule a decision. Director checks the saved question again before releasing a pending step for planning.
+
 Save each new decision once, in its own note. When writing progress, refer to existing questions in `summary`; do not combine them into another `openChoice` or copy them into a new choice note.
 
 For a single delivered resource, a visible `Open choice: …` line in the final reply also fills the Activity’s Unresolved work field. With compatible Pi Daddy, select the question under **Open choices** and press **Enter**. Pick an option, type your own answer, or decide later. Saving records your answer for subsequent sessions in this project. Other questions remain open. A question saved as plain text accepts a written answer. For older questions that explicitly give a pair as “which … (A vs. B)” or “Should … use A, or B?”, Bookie also offers the two original labels. These suggestions carry no inferred preference. Bookie does not automatically reinterpret or delete existing questions.
