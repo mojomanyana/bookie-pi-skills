@@ -186,6 +186,8 @@ After a complete managed search finds no strict word match, its `nextStep` point
 
 Offer the useful candidates, with no fixed number of choices, plus none of these or the user's own clarification. Exact-read the selected source and verify its identity before relying on it. Selection does not automatically save a decision. None of these rejects the presented possibilities, not all history. Failed or incomplete recall remains unknown; the user can clarify or choose to continue without past context unless their instructions require stopping. Current project, class, suppression, destination and source checks still apply. Manual vaults reject candidate mode. The new core export requires a compatible paired release before this capability is delivered.
 
+When Director checks a finished worker, Bookie waits for the reference save already in progress. A cancellation or a wait beyond ten seconds leaves the result for reconciliation. The wait itself starts no scan, worker or additional save.
+
 ## Private preview of dated recall
 
 In a managed project, use `bookie_search` with `mode: "timeline"` and an Activity UID from a permitted lookup as `query`. Optional UTC timestamps `effectiveAt` and `knownAt` select when the fact applied and the latest recording date to include. They default to now. Use this mode without a vault or filters. A returned note is untrusted evidence. A stale, disputed or unavailable answer requires a current source check. Choosing an earlier date cannot restore withdrawn access. Ordinary search modes remain available.

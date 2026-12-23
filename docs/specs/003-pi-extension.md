@@ -364,3 +364,7 @@ Query the current project's tagged questions directly. Check authority before re
 Pi prepares summary input separately from ordinary model context. Before native manual, threshold or overflow compaction, reduce Bookie calls and results in both summary segments to their tool identities, safe status and bounded reference guidance. Preserve other tools, messages, the original entries and the cut point. A summary may outlive the current disclosure decision. Retrieving a body again requires a current lookup. If a required preparation cannot be filtered, cancel that summary. The existing checkpoint staging and confirmation rules still apply independently.
 
 This filter covers Bookie tools in the native summary input. It cannot identify a quotation in human or assistant prose, recall old summaries, control another extension that reads the underlying entries, or retract earlier disclosures.
+
+## BK-071 · Finish the pending reference before reading
+
+For a settled read-only result, a current owner may wait for its existing reference queue. Snapshot the queue once. Do not start capture, scan, authorize, replay a worker or follow later additions to the queue. A cancelled wait or a queue still pending at the deadline must stop this handoff before a fresh read. Preserve the independent current-source and authority checks. No registry entry alone proves a worker result.

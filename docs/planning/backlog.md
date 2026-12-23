@@ -135,3 +135,5 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-069 · Verified locally, private v4 experiment.** [Evidence](evidence/BK-069.md). SPEC-003. Use structured questions in the managed dashboard and permit the authorized work owner to display the saved question before a decision. Exclude historical prose from scheduling and keep the underlying notes untouched. Depends on the managed dashboard and Director handoff.
 
 **BK-070 · Verified locally, private v4 check.** [Evidence](evidence/BK-070.md). SPEC-003, following BK-032. Pi prepares summaries directly from session entries. Keep direct Bookie results and arguments out of both parts of a summary without changing saved entries. Check recovery from a current source, refusal to summarize an unsafe preparation and preservation of unrelated results.
+
+**BK-071 · Verified locally, private v4 check.** [Evidence](evidence/BK-071.md). SPEC-003, following BK-032. When a read-only worker finishes, prevent a follow-up from racing an unfinished reference save. Bound the wait. Cover ordinary completion, cancellation, disabled capture, stale sessions and loss of confirmation.

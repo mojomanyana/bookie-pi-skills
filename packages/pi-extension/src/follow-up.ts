@@ -264,7 +264,10 @@ export function registerFollowUp(
   capture: ReturnType<typeof createCaptureAuthority>,
   disclosure: Disclosure,
   offerReferenceReader: () => void,
-  waitForPendingSync: (ctx: ExtensionContext) => Promise<boolean>,
+  waitForPendingSync: (
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+  ) => Promise<boolean>,
 ) {
   let epoch = 0;
   const invalidate = () => {
@@ -316,9 +319,9 @@ export function registerFollowUp(
     return Object.freeze({
       scope: workScope(ticket.root, ticket.scope.project.uid),
       check,
-      async settle() {
+      async settle(signal?: AbortSignal) {
         allowed();
-        const ready = await waitForPendingSync(ctx);
+        const ready = await waitForPendingSync(ctx, signal);
         allowed();
         return ready;
       },

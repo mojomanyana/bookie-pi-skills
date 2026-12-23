@@ -524,7 +524,7 @@ export function registerProducerBridge(
   return {
     // Only drain the work already in flight for this root. This never starts a
     // scan, retries a refused registration or opts a session into capture.
-    async waitForPendingSync(ctx: ExtensionContext) {
+    async waitForPendingSync(ctx: ExtensionContext, signal?: AbortSignal) {
       const active = context,
         start = epoch;
       if (
@@ -534,21 +534,23 @@ export function registerProducerBridge(
         active.cwd !== ctx.cwd
       )
         return false;
+      // The vault lock alone can take five seconds. A timeout is not an idle
+      // queue. Stop the handoff rather than reading through an active rename.
+      signal?.throwIfAborted();
       const pending = tail;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let stop!: () => void;
+      const deadline = new Promise<never>((_, reject) => {
+        stop = () => reject(Error("Reference synchronization unfinished."));
+      });
+      const timer = setTimeout(stop, 10_000);
+      signal?.addEventListener("abort", stop, { once: true });
       try {
-        const settled = await Promise.race([
-          pending.then(
-            () => true,
-            () => false,
-          ),
-          new Promise<boolean>((finish) => {
-            timer = setTimeout(() => finish(false), 3200);
-          }),
-        ]);
-        return settled && active === context && start === epoch && enabled();
+        await Promise.race([pending, deadline]);
+        signal?.throwIfAborted();
+        return active === context && start === epoch && enabled();
       } finally {
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
       }
     },
     captureCheckpointResult(
