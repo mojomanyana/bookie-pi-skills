@@ -12,7 +12,8 @@
     "pi-package"
   ],
   "files": [
-    "dist",
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
     "src",
     "skills",
     "README.md",
