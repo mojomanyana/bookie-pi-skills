@@ -15,6 +15,7 @@ export async function managedRecall(
   >,
   values: Record<string, unknown>,
   signal?: AbortSignal,
+  onEmptySource?: (current: (signal?: AbortSignal) => Promise<boolean>) => void,
 ) {
   const recent = values.mode === "recent";
   const candidates = values.mode === "candidates";
@@ -50,6 +51,7 @@ export async function managedRecall(
       maxExcerptBytes: 1024,
       maxTotalTextBytes: 32000,
       include: ticket.allows,
+      ...(onEmptySource ? { onEmptySource } : {}),
       ...(signal === undefined ? {} : { signal }),
     };
     if (candidates)

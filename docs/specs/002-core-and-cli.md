@@ -568,3 +568,7 @@ Implement thinly in this order: load one concept, validate one concept, validate
 Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
 
 Under ADR-0024, private Git calls must work when the checkpoint reference lock exceeds 260 characters on Windows. Use Git's null configuration path, disable hooks and allow long paths within each child invocation. Leave Git configuration files, the current project, approvals and repository format unchanged. A failed operation leaves its original pending checkpoint available for recovery.
+
+## BK-066 · Freshness for repeated implicit managed misses
+
+For the private SPEC-003 experiment under ADR-0029, permit a host-only callback after a complete empty term scan. The callback supplies an opaque, in-memory recheck of the existing safe path tracker. Include path identity, directory changes, regular file identity and canonical paths already validated in that scan. Never return tracked paths, a new authority or a serialized receipt. A stale, unavailable or cancelled witness cannot support a shortcut. The normal lexical result shape, CLI and vault format stay unchanged. No option is required for ordinary callers.

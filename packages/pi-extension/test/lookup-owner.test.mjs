@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { guardBookieTool } from "../dist/output-guard.js";
@@ -17,6 +17,7 @@ async function fixture(t) {
   );
   const state = {
     version: 1,
+    key: Object.freeze({}),
     active: true,
     allowed: true,
     events: [],
@@ -25,7 +26,11 @@ async function fixture(t) {
   const ticket = {
     root,
     managedWorkspace: true,
-    scope: { project: { uid: "project" } },
+    binding: { policyRevision: "grant-a", destination: { provider: "local" } },
+    controlRevision: "controls-a",
+    scope: {
+      project: { uid: "project", path: "/projects/fixture/project.md" },
+    },
     allows: () => true,
     assertCurrent: async () => {
       if (!state.allowed) throw Error("withheld");
@@ -42,6 +47,7 @@ async function fixture(t) {
         const response = {
           id: state.wrong ? "f-" + "b".repeat(24) : query,
           revision: v,
+          key: state.key,
           current: () =>
             state.hangCheck
               ? new Promise(() => {})
@@ -76,6 +82,8 @@ async function fixture(t) {
   );
   return {
     state,
+    root,
+    ticket,
     search: (args = { query }, signal) =>
       tool.execute("call", args, signal, undefined, { cwd: root }),
   };
@@ -145,3 +153,42 @@ test(
     assert.equal((await search()).queryMode, "terms");
   },
 );
+
+test("an out-of-band note update replaces a previous miss even with the same owner", async (t) => {
+  const { root, search } = await fixture(t);
+  assert.equal((await search()).matchedCount, 0);
+  await appendFile(
+    join(root, "projects/fixture/documents/document.md"),
+    "\n" + query + "\n",
+  );
+  const next = await search();
+  assert.equal(next.queryMode, "terms");
+  assert.equal(next.matchedCount, 1);
+  assert.equal(
+    next.results[0].source.path,
+    "/projects/fixture/documents/document.md",
+  );
+});
+
+test("a missing witness or new authority, controls, destination or owner key prevents reuse", async (t) => {
+  for (const what of [
+    "grant",
+    "controls",
+    "destination",
+    "key",
+    "absent",
+    "limit",
+  ]) {
+    const { ticket, state, search } = await fixture(t);
+    if (what === "absent") state.key = undefined;
+    assert.equal((await search()).matchedCount, 0);
+    if (what === "grant") ticket.binding.policyRevision = "grant-b";
+    if (what === "controls") ticket.controlRevision = "controls-b";
+    if (what === "destination")
+      ticket.binding.destination.provider = "different";
+    if (what === "key") state.key = {};
+    const r = await search(what === "limit" ? { query, limit: 2 } : { query });
+    assert.equal(r.queryMode, "terms", what);
+    assert.equal(r.scanComplete, true);
+  }
+});

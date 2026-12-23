@@ -1,3 +1,4 @@
+import { createPathTracker, verifyTrackedPaths } from "./vault-filesystem.js";
 import { positiveLimit } from "./bounded-limit.js";
 import { Buffer } from "node:buffer";
 import { resolve } from "node:path";
@@ -572,6 +573,12 @@ function recallTimestamp(concept: ScannedQueryConcept): {
   };
 }
 
+// Keep only the tracker's original file identities. Do not close over the
+// query, result list, grant, or parsed records from the caller.
+function emptySourceProbe(tracker: PathTracker) {
+  return (signal?: AbortSignal) => verifyTrackedPaths(tracker, signal);
+}
+
 /** Bounded lexical recall. It does not change searchVault or perform semantic retrieval. */
 export async function recallVault(
   root: string | URL,
@@ -614,7 +621,12 @@ export async function recallVault(
   ) =>
     (left.time === right.time ? 0 : left.time > right.time ? -1 : 1) ||
     compareText(left.hit.source.path, right.hit.source.path);
+  const tracker =
+    request.mode === "terms" && typeof options.onEmptySource === "function"
+      ? createPathTracker()
+      : undefined;
   const scan = await scanVaultForQuery({
+    ...(tracker ? { tracker } : {}),
     rootPath: root,
     limits: limits.validation,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -682,6 +694,15 @@ export async function recallVault(
         });
       })
     : [];
+  if (
+    tracker &&
+    scan.complete &&
+    scan.safeToReturn &&
+    !scan.rejectedConcepts &&
+    !matchedCount
+  ) {
+    options.onEmptySource?.(emptySourceProbe(tracker));
+  }
   return {
     mode: "filesystem",
     root: scan.root,

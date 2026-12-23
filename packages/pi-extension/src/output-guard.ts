@@ -12,7 +12,7 @@ import type {
   PrepareCheckpointFailureReason,
 } from "pi-bookie-core";
 import type { createBookieContextFilter } from "./context-filter.js";
-import { ownerHint } from "./lookup-owner.js";
+import { ownerHint, type Witness, type VerifySource } from "./lookup-owner.js";
 import { managedRecall, RECALL_INPUT_ERROR } from "./managed-recall.js";
 import { resolve } from "node:path";
 import {
@@ -59,6 +59,7 @@ export function guardBookieTool<P extends TSchema, D, S>(
   contextFilter?: ReturnType<typeof createBookieContextFilter>,
   pi?: Pick<ExtensionAPI, "events">,
 ): ToolDefinition<P, D, S> {
+  const receipts = new WeakMap<object, Witness>();
   return {
     ...tool,
     async execute(callId, params, signal, _onUpdate, ctx) {
@@ -97,10 +98,19 @@ export function guardBookieTool<P extends TSchema, D, S>(
           ticket.managedWorkspace &&
           object(values) &&
           values.mode !== "exact";
+        let source: VerifySource | undefined;
         let owner: Awaited<ReturnType<typeof ownerHint>>;
         if (managedSearch && !suppliedVault) {
           signal?.throwIfAborted();
-          owner = await ownerHint(pi, ctx, ticket, values, "before");
+          owner = await ownerHint(
+            pi,
+            ctx,
+            ticket,
+            values,
+            "before",
+            receipts,
+            signal,
+          );
           if (owner) {
             const routed = {
               mode: "filesystem",
@@ -130,7 +140,18 @@ export function guardBookieTool<P extends TSchema, D, S>(
           }
         }
         const raw = managedSearch
-          ? await managedRecall(ticket, values, signal)
+          ? await managedRecall(
+              ticket,
+              values,
+              signal,
+              !suppliedVault &&
+                typeof values.query === "string" &&
+                /^(?:w-[a-f0-9]{32}|f-[a-f0-9]{24})$/u.test(values.query)
+                ? (check) => {
+                    source = check;
+                  }
+                : undefined,
+            )
           : payloads.get(
               await tool.execute(callId, input, signal, undefined, ctx),
             );
@@ -317,7 +338,16 @@ export function guardBookieTool<P extends TSchema, D, S>(
           Array.isArray(filtered.results) &&
           !filtered.results.length
         ) {
-          owner = await ownerHint(pi, ctx, ticket, values, "empty");
+          owner = await ownerHint(
+            pi,
+            ctx,
+            ticket,
+            values,
+            "empty",
+            receipts,
+            signal,
+            source,
+          );
           if (owner) filtered.nextStep = owner.nextStep;
         }
         const verify = ticket.assertCurrent;

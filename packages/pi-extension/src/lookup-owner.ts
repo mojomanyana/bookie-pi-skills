@@ -2,10 +2,19 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { workScope } from "./follow-up.js";
 
-type Ticket = { root: string; scope: { project: { uid: string } } };
+type Ticket = {
+  root: string;
+  scope: { project: { uid: string } };
+  controlRevision: string;
+  binding: { policyRevision: string; destination: unknown };
+};
+export type VerifySource = (signal?: AbortSignal) => Promise<boolean>;
+export type Witness = { stamp: string; current: VerifySource };
 type Offer = {
+  key?: object;
   id?: unknown;
   revision?: unknown;
   current?: () => unknown;
@@ -34,6 +43,9 @@ export async function ownerHint(
   ticket: Ticket,
   values: Record<string, unknown>,
   phase: "before" | "empty",
+  receipts: WeakMap<object, Witness>,
+  signal?: AbortSignal,
+  source?: VerifySource,
 ) {
   const q = values.query;
   if (
@@ -75,22 +87,62 @@ export async function ownerHint(
       replies.length !== 1
     )
       return;
+    const key = offer.key;
+    const stamp = createHash("sha256")
+      .update(
+        JSON.stringify([
+          workScope(ticket.root, ticket.scope.project.uid),
+          ticket.controlRevision,
+          ticket.binding,
+          q,
+          values.limit,
+          revision,
+        ]),
+      )
+      .digest("hex");
+    const paired =
+      key &&
+      typeof key === "object" &&
+      ticket.controlRevision &&
+      ticket.binding?.policyRevision &&
+      ticket.binding.destination;
+    if (phase === "before") {
+      if (!paired || !key) return;
+      const receipt = receipts.get(key);
+      if (!receipt || receipt.stamp !== stamp) return;
+      const timeout = AbortSignal.timeout(500);
+      const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      if ((await bounded(receipt.current(stop))) !== true || stop.aborted) {
+        receipts.delete(key);
+        return;
+      }
+    }
     const step = q.startsWith("f-")
       ? { action: "recover", finding: q, revision }
       : { action: "list", id: q };
     const current = offer.current;
+    const accept = offer.accept;
     return {
       nextStep:
         "Director owns this reference. Use director_work " +
         JSON.stringify(step) +
         ". Use mode=search for a fresh word search or mode=exact for literal text.",
-      accept: offer.accept,
-      current: async () => {
-        if ((await bounded(current())) !== true)
-          throw Error("Reference changed.");
+      accept() {
+        if (phase === "empty" && paired && key && source)
+          receipts.set(key, { stamp, current: source });
+        accept();
       },
+      current: recheck(current),
     };
   } catch {
     return;
   }
+}
+
+// A context receipt needs the owner's current permission only. It must not
+// keep the original inventory or request key alive after the turn.
+function recheck(current: () => unknown) {
+  return async () => {
+    if ((await bounded(current())) !== true) throw Error("Reference changed.");
+  };
 }
