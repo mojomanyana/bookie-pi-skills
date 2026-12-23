@@ -1,5 +1,11 @@
 # pi-bookie release notes
 
+## [1.5.0] - 2026-12-23
+
+- An authorized parent session can recall bounded historical clues from a selected child project. It cannot use the clues to grant access or write to the child.
+- Let a local Director follow an authorized saved next step by reference. Recheck access on later turns, preserve earlier prompt text when the evidence is unchanged, and handle queued worker results without silently enrolling sources.
+- Keep moved-folder confirmation separate from a missing review source.
+
 ## [1.4.3] - 2026-12-22
 
 - Automatic project reminders now give `bookie_read` the full vault path, including the leading slash. Long excerpts can be shortened without leaving a partial path. Untitled notes display a single path.
