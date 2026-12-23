@@ -302,3 +302,41 @@ When Principal declares a named Bookie checkpoint during the current request, a 
 An authorized exact read of that checkpoint supplies read-only Principal status arguments. A new conversation and a fresh Pi process in the same workspace and profile use the same stored identifiers. Older notes remain readable with the evidence they originally saved. Reading a checkpoint never starts a check, researcher, reviewer or delivery.
 
 A routine save during a single active delivery may also carry its history when the model omitted a named checkpoint criterion. Multiple deliveries or a different explicitly named checkpoint disable this fallback. A settled producer operation identifier can select its unique observed result in the current request. A legacy note with one exact delivery ID and a Pi-generated session identifier supplies a read-only lookup hint. Principal verifies the original workspace and task before returning status.
+
+## BK-058 - Private subproject recall candidate
+REQ-024/025/026/027/037 and [ADR-0027](../architecture/decisions/0027-subproject-recall.md).
+Offer eligible child memory automatically, require terminal selection and default to separate
+folders. Check the parent owner and destination at use, the exact child binding, project and
+controls, and the originating read on this branch. Present small, attributed, untrusted
+excerpts without changing the source tool result, ledger or system prompt. Fail closed on
+ambiguity or replacement. No new model-facing paths or grants. Private candidate verified locally. See [BK-058](../planning/evidence/BK-058.md).
+
+## BK-060 and BK-061 · Private ordinary Pi preview
+
+Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
+
+Only current, authorized and fully inspected saved notes containing a next action may yield an opaque follow-up reference. Repeated saves reconcile the same identity. The optional Director owns scheduling state. A record confers no authority to execute. Failure of an optional consumer cannot invalidate the saved note. Never interpret a prior chat as a new assignment. A current Bookie scope and the original content hash are required to present the action. An authorized child selection can expose a limited read-only status to its parent. No cross-project mutation follows from that selection.
+
+When the private adapter is available it may present the passive memory reminder transiently at the current user message boundary. Keep previous stable messages intact. Do not persist the reminder body in new session entries. Recheck the underlying source, sensitivity, destination and disclosure grant. On any doubt omit the reminder. Explicit forced prompts and other installations retain their earlier behavior.
+
+## Earlier folder identity on Windows · BK-063
+
+Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
+
+Under ADR-0022, a link in an inaccessible earlier path can cause the operating system to report a missing child. Exclude ambiguous mappings from the offered choices. When reporting an interrupted move, preserve the lock's native path separators and escape control characters. Existing terminal confirmation, recovery and access checks still apply.
+
+## Retained result locator · BK-064
+
+Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
+
+A current follow-up grant may resolve the local registration for an already captured worker result. Bind the project and working folder, producer, operation, originating session, execution and manifest hash. Return only a registration ID for a uniquely matching ordinary source under current recall controls. Keep the content behind the existing reference reader and destination checks. Withheld or unregistered receipts never imply success or authorize repetition. The goal store keeps only the receipt digest and generated operation key.
+
+A follow-up may wait briefly for the current session's already queued automatic metadata sync after a worker finishes. It may neither enroll a source nor initiate an extra scan to obtain a link. The wait ends on timeout or revocation and cannot turn missing evidence into a verified result.
+
+## BK-065 · Receipt stability in the private preview
+
+Verified locally in the private build. See [BK-065 evidence](../planning/evidence/BK-065.md).
+
+Keep the BK-057 limit of eight live body results. Allow a separate bounded group of at most eight small direct save locators under the same disclosure guards. A locator has only the immediate save status, the exact path to the new note and its matching Director state, version and opaque ID. Retain only its content digest and existing revalidation function in memory. Exclude evidence, text, delivery metadata, staged writes, selection requests and large responses. A locator cannot authorize a read or resolve a work item. On withdrawal or destination change, clear or suppress the same results as for a regular body. When an older locator leaves the group, return ordinary reference-only history. Keep the change within the local preview.
+
+An authorized interactive Director follow-up scope is an existing need for the result reader under ADR-0025. Declare that reader at grant acquisition so a worker settlement does not change the tool list mid-request. All actual reads still require current registry and destination authority. Respect deferred tools and private, headless, untrusted and worker contexts.

@@ -108,7 +108,20 @@ Merged in [PR #53](https://github.com/mojomanyana/bookie-pi-skills/pull/53) afte
 
 **BK-056 · Ready — lean memory-readiness guidance.** Operator request of 2026-12-01, SPEC-003 / ADR-0026; depends on BK-055 (released in pi-bookie 1.3.0). Acceptance: a recorded first request from real Pi 1.6.1 with the ecosystem packages and workspace memory on carries the guidance as a structured `bookie_memory` section of at most 1,300 characters, with no schema limits or field mechanics the declarations already state; the per-turn rules (historical notes vs. current scope and independent authorized work, save timing, delivery saves, read-back, recap lookup, privacy) remain; nextAction, already-authorized work and schema-rejection retries remain in the `bookie_remember` declaration; a search result with choice metadata carries the choice interpretation; a forced prompt or a host without sections still receives the text; a contextual tool declared later is appended without changing the first request's leading message; existing suites pass. Branch `claude/lean-memory-block-20261201`; [evidence](evidence/BK-056.md). Prepared for release as pi-bookie 1.4.0 with pi-bookie-core 1.4.0; merge and publication remain pending.
 
-**BK-059 · Ready for release review.** SPEC-003 and ADR-0020.
-The first read from an automatic reminder must address the exact saved
-note with no lookup in between. Exercise both prompt forms, restricted
-content and output bounds. [Evidence](evidence/BK-059.md).
+**BK-058 - Ready, private candidate verified locally.** User request of 2026-12-21. Depends on existing managed project memory and scoped recall. SPEC-003, REQ-037, ADR-0027. Acceptance requires explicit per-session selection, no unapproved disclosure, separate write targets, source attribution and lifecycle tests. [Local evidence](evidence/BK-058.md). Unpublished.
+
+**BK-059 · Released in 1.4.3.** Fix passive reminder paths per SPEC-003
+and ADR-0020. Depends on existing managed recall and exact read receipts.
+Acceptance requires an exact first read of a saved note from its reminder,
+forced and structured prompt coverage, bounded output, rejected relative
+selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md).
+
+**BK-060 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Depend on BK-058 and BK-059. Verify a saved next action before offering an opaque reference to an optional Director owner. Read and revalidate through existing Bookie controls. Exercise restart, stale notes, independent projects, disabled features and absence of the consumer.
+**BK-061 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Depend on BK-059. Keep newly authorized passive reminders near the request while preserving the previous conversation prefix. Check loss of authority and both Pi host paths.
+
+**BK-062 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Under ADR-0024, preserve before and after file checkpoints in long native Windows paths using the existing private Git repository. Exercise capture, export and reopening on Windows and WSL with no change to persistent Git settings.
+**BK-063 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Under ADR-0022, ensure a broken ancestor link cannot be mistaken for a missing earlier folder. Keep recovery assertions and the visible lock path usable on both native platforms.
+
+**BK-064 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Depend on BK-060. After a worker finishes, resolve an exact authorized Bookie registration on a fresh turn. Missing, stale, controlled, ambiguous and unrelated registrations reveal nothing. A locator confers no permission to read the report.
+
+**BK-065 · Verified locally, private preview.** [Evidence](evidence/BK-065.md). Depend on BK-060 and BK-064. Under SPEC-003, REQ-011, ADR-0013, ADR-0020 and ADR-0028, separate the bounded, validated next-action save locators from the eight live body slots. Keep the exact replay and withdrawal checks. Check a long request, restore, conflicting IDs, oversized input, mixed tools, batch revocation and a destination change. No change to canonical memory or automatic permission.

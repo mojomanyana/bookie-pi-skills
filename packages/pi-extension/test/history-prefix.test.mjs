@@ -78,3 +78,105 @@ test("keep the latest eight results within a single request, including custom co
   f.emit("model_select");
   assert.deepEqual(retained(await f.run()), []);
 });
+
+test("a retained follow-up locates only its exact permitted result and discloses no content", async () => {
+  const { createHash } = await import("node:crypto");
+  const { registeredWorkResult } = await import("../dist/follow-up.js");
+  const hash = (s) =>
+    createHash("sha256").update(JSON.stringify(s)).digest("hex");
+  const cwd = "sample-workspace";
+  const project = { uid: "allowed" };
+  const operation = hash("one");
+  const record = {
+    owner: { sessionId: "s", cwd },
+    operationId: operation,
+    executionId: "e",
+    producer: "pi-daddy",
+    kind: "operation-result",
+    reference: { sha256: hash("receipt"), text: "untrusted answer" },
+  };
+  const row = {
+    project,
+    record,
+    sensitivity: "internal",
+    id: "sha256:" + hash("locator"),
+  };
+  const ticket = {
+    producerBodyClass: () => undefined,
+    controls: { registrations: [row], controls: [] },
+    scope: { project },
+    classes: ["internal"],
+  };
+  const evidence = {
+    operation,
+    stamp: hash([
+      "principal-result-v1",
+      operation,
+      "s",
+      "e",
+      record.reference.sha256,
+    ]),
+  };
+  const find = (a = ticket, b = evidence, c = cwd) =>
+    registeredWorkResult(a, c, b);
+  assert.deepEqual(find(), { registrationId: row.id, part: "manifest" });
+  assert.deepEqual(find({ ...ticket, producerBodyClass: () => "sensitive" }), {
+    registrationId: row.id,
+    part: "manifest",
+  });
+  assert.deepEqual(find({ ...ticket, producerBodyClass: () => "internal" }), {
+    registrationId: row.id,
+    part: "final",
+  });
+  for (const change of [
+    { producer: "other" },
+    { kind: "unknown" },
+    { owner: { cwd, sessionId: "stale" } },
+    { executionId: "stale" },
+    { reference: { sha256: hash("other") } },
+  ]) {
+    assert.equal(
+      find({
+        ...ticket,
+        controls: {
+          ...ticket.controls,
+          registrations: [{ ...row, record: { ...record, ...change } }],
+        },
+      }),
+      undefined,
+    );
+  }
+  assert.equal(find({ ...ticket, classes: [] }), undefined);
+  assert.equal(
+    find({ ...ticket, scope: { project: { uid: "other" } } }),
+    undefined,
+  );
+  assert.equal(find(ticket, evidence, "sibling"), undefined);
+  assert.equal(
+    find(ticket, { ...evidence, operation: hash("other") }),
+    undefined,
+  );
+  assert.equal(
+    find({
+      ...ticket,
+      controls: { ...ticket.controls, registrations: [row, row] },
+    }),
+    undefined,
+  );
+  assert.equal(
+    find({
+      ...ticket,
+      controls: {
+        ...ticket.controls,
+        controls: [
+          { project, target: { kind: "producer", registrationId: row.id } },
+        ],
+      },
+    }),
+    undefined,
+  );
+  assert.equal(
+    find({ ...ticket, controls: { ...ticket.controls, registrations: [] } }),
+    undefined,
+  );
+});

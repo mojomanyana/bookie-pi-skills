@@ -99,7 +99,7 @@ export function contextualToolsFor(message: {
  * PI_BOOKIE_DEFER_TOOLS=1 activates nothing; PI_BOOKIE_EAGER_TOOLS=1 restores declaring
  * every contextual tool from the first request.
  */
-export function registerToolActivation(pi: ExtensionAPI): void {
+export function registerToolActivation(pi: ExtensionAPI) {
   const surface = pi as unknown as Surface;
   const activate = (names: readonly string[]) => {
     if (process.env.PI_BOOKIE_DEFER_TOOLS === "1" || !names.length) return;
@@ -162,4 +162,5 @@ export function registerToolActivation(pi: ExtensionAPI): void {
   pi.on("tool_result", (event) => {
     activate(contextualToolsFor({ ...event, role: "toolResult" }));
   });
+  return () => activate(["bookie_reference_read"]);
 }

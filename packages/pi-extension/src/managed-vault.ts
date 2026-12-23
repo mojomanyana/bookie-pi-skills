@@ -13,9 +13,18 @@ import {
   rm,
   unlink,
 } from "node:fs/promises";
-import { basename, join, relative, isAbsolute, sep } from "node:path";
+import {
+  basename,
+  join,
+  relative,
+  isAbsolute,
+  sep,
+  dirname,
+  resolve,
+} from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
+  containsDetectedSecret,
   initializeRecallState,
   readRecallState,
   RECALL_MARKER_FILE,
@@ -658,6 +667,24 @@ const sameFile = (
   b: { dev: bigint; ino: bigint },
 ) => a.dev === b.dev && a.ino === b.ino;
 
+// A link loop can produce ENOENT for a descendant on Windows. Check the
+// closest existing ancestor before treating that failure as absence.
+async function missingLocation(previous: string, error: unknown) {
+  if (!hasCode(error, "ENOENT") && !hasCode(error, "ENOTDIR")) return false;
+  let parent = dirname(previous);
+  for (;;) {
+    try {
+      const st = await lstat(parent);
+      return !st.isSymbolicLink() && (await realpath(parent)) === parent;
+    } catch (cause) {
+      if (!hasCode(cause, "ENOENT") && !hasCode(cause, "ENOTDIR")) return false;
+      const next = dirname(parent);
+      if (next === parent) return true;
+      parent = next;
+    }
+  }
+}
+
 /**
  * Human re-attach only: earlier project memories whose recorded folder is gone
  * and that Git history or the same folder identity links to this folder.
@@ -733,10 +760,9 @@ export async function surveyMovedProjects(
             ? "aliased"
             : "present";
     } catch (error) {
-      earlier =
-        hasCode(error, "ENOENT") || hasCode(error, "ENOTDIR")
-          ? "missing"
-          : "unknown";
+      earlier = (await missingLocation(previous, error))
+        ? "missing"
+        : "unknown";
     }
     const folder = record.directory === at.cwdId;
     const history =
@@ -815,7 +841,9 @@ async function withStoreLock<T>(store: string, run: () => Promise<T>) {
     if (hasCode(error, "EEXIST"))
       throw Error(
         "Another Bookie re-attach is running or did not finish. If no Pi session is re-attaching, remove " +
-          JSON.stringify(lock) +
+          (process.platform === "win32"
+            ? JSON.stringify(lock).replaceAll("\\\\", "\\")
+            : JSON.stringify(lock)) +
           " and run /bookie-reattach again. Nothing was changed.",
         { cause: error },
       );
@@ -1106,4 +1134,70 @@ export async function reattachMovedProject(
         : {}),
     };
   });
+}
+
+// Read-only lookup. Never use openManagedVault for a child: it can create a
+// binding, seed a vault or update location evidence. File contents are irrelevant.
+export async function nestedBinding(
+  workspace: string,
+  input: string,
+  agentDirectory = getAgentDir(),
+) {
+  if (
+    !input ||
+    input.length > 4096 ||
+    input.split(/[\\/]/u).includes("..") ||
+    input.startsWith("//") ||
+    input.startsWith("\\\\") ||
+    input.includes("\0")
+  )
+    return;
+  const cwd = await realpath(workspace);
+  const file = resolve(cwd, input);
+  if (
+    !below(cwd, file) ||
+    dirname(file) === cwd ||
+    (await realpath(file)) !== file ||
+    !(await lstat(file)).isFile()
+  )
+    return;
+  let at = dirname(file);
+  for (let depth = 0; at !== cwd && depth < 12; depth++, at = dirname(at)) {
+    if (!below(cwd, at) || dirname(at) === at) return;
+    const label = relative(cwd, at);
+    if (
+      label.length > 176 ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label) ||
+      containsDetectedSecret(label)
+    )
+      return;
+    const found = await locate(at, agentDirectory);
+    if (found.cwd !== at) return;
+    const { store, key } = found;
+    const storeId = await directory(store, "private");
+    if (!(await pathExists(join(store, key + ".json")))) continue;
+    const selected = await readBinding(store, key);
+    async function assertCurrent() {
+      const now = await locate(found.cwd, agentDirectory);
+      if (
+        now.key !== key ||
+        now.agent !== found.agent ||
+        now.agentId !== found.agentId ||
+        (await directory(store, "private")) !== storeId ||
+        (await realpath(workspace)) !== cwd ||
+        (await readBinding(store, key)).id !== selected.id
+      )
+        throw denied();
+    }
+    return {
+      label,
+      project,
+      root: selected.root,
+      identity: key + "/" + selected.id,
+      folder: createHash("sha256")
+        .update("principal-live-folder-v1|" + found.cwd)
+        .digest("hex"),
+      assertCurrent,
+    };
+  }
 }

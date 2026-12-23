@@ -18,7 +18,7 @@ import {
 } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import {
   inspectConcept,
@@ -418,7 +418,7 @@ test("re-attaching moves the binding atomically: normal lookup finds it, the old
   await repository(before);
   assert.notEqual((await open(before)).root, original.root);
   assert.equal(
-    (await readdir(join(store, original.root.split("/").at(-2)))).includes(
+    (await readdir(join(store, basename(dirname(original.root))))).includes(
       "binding.next",
     ),
     false,
@@ -601,7 +601,7 @@ test("a commit that fails after the automatic memory's link was replaced restore
       },
       agent,
     ),
-    { code: "EISDIR" },
+    { code: process.platform === "win32" ? "EPERM" : "EISDIR" },
   );
   assert.equal((await open(after)).root, automatic.root);
   assert.equal((await survey(after)).current.state, "empty");
@@ -780,9 +780,11 @@ test("an earlier folder whose path cannot be checked is not offered", async (t) 
   await open(inside);
   await cp(inside, after, { recursive: true });
   await rm(holder, { recursive: true });
-  // The recorded path now runs through a symbolic-link loop: lstat fails with ELOOP.
+  // Native Windows reports ENOENT for a missing child under this link loop.
   await symlink("holder", holder);
-  await assert.rejects(lstat(inside), { code: "ELOOP" });
+  await assert.rejects(lstat(inside), {
+    code: process.platform === "win32" ? "ENOENT" : "ELOOP",
+  });
   const found = await survey(after);
   assert.deepEqual(found.candidates, []);
   assert.deepEqual(found.excluded, [
@@ -815,7 +817,7 @@ test("a crash at any step of a re-attach leaves one resolving memory and is clea
         // The lock is never stolen; the message names it for the user to remove.
         await assert.rejects(
           recoverReattach(after, agent),
-          (error) => error.message.includes(JSON.stringify(lock)),
+          (error) => error.message.includes('"' + lock + '"'),
           label,
         );
         await rm(lock);
@@ -863,7 +865,7 @@ test("after a crash between the commit and removing the earlier link, the folder
   const found = await survey(b);
   assert.deepEqual(found.candidates[0].evidence, { git: false, folder: true });
   const committed = (name, args) =>
-    name === "rename" && args[1].endsWith("/binding");
+    name === "rename" && basename(args[1]) === "binding";
   assert.equal(
     await crashAfter(committed, () =>
       reattachMovedProject(found, found.candidates[0], allow, agent),
@@ -1004,7 +1006,7 @@ test("a held re-attach lock, a changed candidate or revoked trust changes nothin
 });
 
 const owner = "pi-daddy:request-project-memory-owner-v1";
-function host(cwd, sessionId) {
+function host(cwd, sessionId, { producer = true } = {}) {
   const events = new EventEmitter(),
     tools = new Map(),
     commands = new Map(),
@@ -1023,6 +1025,27 @@ function host(cwd, sessionId) {
   events.on(owner, (q) => {
     if (q.sessionId === sessionId && q.cwd === cwd) q.reply(lease);
   });
+  // Re-attachment and review sync have separate lifetimes. In a normal
+  // empty project the owner can answer immediately with an empty page.
+  // Exercise a missing producer separately with its real timeout below.
+  if (producer)
+    events.on("pi-daddy:operation-artifacts:v1", (request) => {
+      if (
+        request.action !== "list" ||
+        request.sessionId !== sessionId ||
+        request.cwd !== cwd
+      )
+        return;
+      request.reply({
+        ...request,
+        ok: true,
+        producerInstance: "reattach-fixture",
+        references: [],
+        uncertain: 0,
+        issues: 0,
+        complete: true,
+      });
+    });
   registerBookie({
     events,
     registerTool: (tool) => tools.set(tool.name, tool),
@@ -1187,6 +1210,48 @@ test("after a move, starting a session never re-attaches; the command shows the 
   const fresh = host(after, "after-fresh");
   await fresh.event("session_start");
   assert.equal((await fresh.recent()).matchedCount, 2);
+});
+
+test("a missing review producer warns independently and does not undo a confirmed re-attachment", async (t) => {
+  const { parent } = await withAgent(t);
+  const before = await rememberedProject(parent, "original");
+  const after = join(parent, "relocated");
+  await moveAcrossVolumes(before, after);
+  const next = host(after, "missing-producer", { producer: false });
+  await next.event("session_start");
+  try {
+    assert.equal((await next.recent()).matchedCount, 0);
+    await next.reattach({ confirm: true });
+    const warning =
+      "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.";
+    const until = Date.now() + 7000;
+    while (!next.notices.includes(warning) && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(next.notices.includes(warning));
+    assert.equal(
+      next.notices.filter(
+        (line) =>
+          line ===
+          "Bookie memory from " +
+            JSON.stringify(before) +
+            " is now attached to this folder.",
+      ).length,
+      1,
+    );
+    assert.deepEqual(
+      (await next.recent()).results.map((hit) => hit.title).sort(),
+      ["Catering question", "Venue decision"],
+    );
+  } finally {
+    await next.event("session_shutdown");
+  }
+  const fresh = host(after, "check-relocated");
+  await fresh.event("session_start");
+  try {
+    assert.equal((await fresh.recent()).matchedCount, 2);
+  } finally {
+    await fresh.event("session_shutdown");
+  }
 });
 
 test("a moved folder without Git or same-folder evidence is never offered; the command says why and changes nothing", async (t) => {

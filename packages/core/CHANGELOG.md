@@ -1,5 +1,9 @@
 # pi-bookie-core release notes
 
+## [1.5.0] - 2026-12-23
+
+- Fix Windows Git paths for private file checkpoints. Long paths are enabled only for the isolated Git operation. Existing vaults and index formats stay compatible.
+
 ## [1.4.3] - 2026-12-22
 
 - Companion release for pi-bookie 1.4.3. The core code and index format are unchanged.

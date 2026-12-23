@@ -211,12 +211,26 @@ function host(
       });
     }
   });
-  const owner = { version: 1, cwd, sessionId, isCurrent: () => enabled };
+  const owner = {
+    version: 1,
+    cwd,
+    sessionId,
+    isCurrent: () => enabled,
+    ...(capabilities.auto ? { isAutoEnabled: () => enabled } : {}),
+  };
   events.on(channel, (q) => {
     if (enabled && q.sessionId === sessionId && q.cwd === cwd) q.reply(owner);
   });
+  const active = [];
   registerBookie({
     events,
+    ...(capabilities.activation
+      ? {
+          getActiveTools: () => [...active],
+          setActiveTools: (names) => active.splice(0, active.length, ...names),
+          getAllTools: () => [...tools.values()],
+        }
+      : {}),
     registerTool: (t) => tools.set(t.name, t),
     registerCommand: (k, v) => commands.set(k, v),
     on: (k, h) => hooks.set(k, [...(hooks.get(k) || []), h]),
@@ -224,12 +238,20 @@ function host(
   return {
     ctx,
     events,
+    active,
     dashboards,
     dashboardRequests,
     get choiceControls() {
       return choiceControls.at(-1);
     },
     commands,
+    async temporary(messages) {
+      for (const callback of hooks.get("context_with_system") ?? []) {
+        const response = await callback({ messages }, ctx);
+        if (response?.messages) messages = response.messages;
+      }
+      return messages;
+    },
     async event(name, payload = {}) {
       let result;
       for (const h of hooks.get(name) || []) {
@@ -409,7 +431,8 @@ test("native edits capture an opted-in new source file before and after, and opt
   t.after(async () => {
     if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prior;
-    await rm(root, { recursive: true, force: true });
+    // Windows can hold the temporary folder briefly after the Git child exits.
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   await Promise.all([cwd, agent].map((p) => mkdir(p, { mode: 0o700 })));
   const h = host(cwd);
@@ -2346,3 +2369,165 @@ test("automatic project reminder reopens the exact saved note on its first path 
     }
   }
 });
+
+test("verified next actions use opaque references and lose access with the Bookie owner", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-work-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "work");
+  await mkdir(cwd);
+  await mkdir(process.env.PI_CODING_AGENT_DIR);
+  const writer = host(cwd, true, "proposal", false, {
+    auto: true,
+    activation: true,
+  });
+  writer.ctx.mode = "tui";
+  writer.events.on("principal:work-root:v1", (request) => request.allow());
+  await writer.event("session_start");
+  const note = {
+    title: "Instruments",
+    summary: "The display needs inspection.",
+    nextAction: "Inspect the gauge.",
+  };
+  const before = JSON.parse(await writer.call("bookie_remember", note));
+  assert.equal(before.director, undefined);
+  let saved;
+  writer.events.on("principal:work-consumer:v1", (q) =>
+    q.accept((scope, ref) => {
+      saved = { scope, ref };
+      return { id: "w-" + ref.note, version: 1, state: "ready" };
+    }),
+  );
+  const again = JSON.parse(await writer.call("bookie_remember", note));
+  assert.equal(again.status, "already saved");
+  assert.equal(again.director?.state, "ready");
+  assert.deepEqual(Object.keys(saved.ref).sort(), ["choice", "note", "stamp"]);
+  assert.match(saved.scope, /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(saved).includes("gauge"));
+  const open = () => {
+    let grant;
+    writer.events.emit("principal:bookie-work:v1", {
+      ctx: writer.ctx,
+      version: 1,
+      reply: (v) => {
+        grant = v;
+      },
+    });
+    return grant;
+  };
+  assert.equal(writer.active.includes("bookie_reference_read"), false);
+  const grant = await open();
+  assert.equal(writer.active.includes("bookie_reference_read"), true);
+  assert.equal(writer.active.includes("bookie_propose_memory"), false);
+  assert.equal(grant.scope, saved.scope);
+  const details = await grant.resolve(saved.ref);
+  assert.equal(details.nextAction, note.nextAction);
+  assert.equal(details.path, before.readBack.value);
+  await assert.rejects(grant.resolve({ ...saved.ref, stamp: "0".repeat(64) }));
+  await assert.rejects(grant.resolve({ ...saved.ref, note: "../elsewhere" }));
+  writer.revoke();
+  await assert.rejects(grant.resolve(saved.ref));
+  await writer.event("session_shutdown");
+});
+for (const lost of [
+  "owner",
+  "source",
+  "destination",
+  "branch",
+  "anchor",
+  "private",
+]) {
+  test(
+    "private reminder stays at the current turn and disappears on changed " +
+      lost,
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "bookie-ephemeral-"));
+      const old = process.env.PI_CODING_AGENT_DIR;
+      const home = join(root, "agent"),
+        cwd = join(root, "work");
+      process.env.PI_CODING_AGENT_DIR = home;
+      t.after(async () => {
+        if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = old;
+        await rm(root, { recursive: true, force: true });
+      });
+      await mkdir(cwd);
+      await mkdir(home);
+      const writer = host(cwd, true, "write", false, { auto: true });
+      await writer.event("session_start");
+      const saved = JSON.parse(
+        await writer.call("bookie_remember", {
+          title: "Bronze railing",
+          summary: "The railing uses bronze handles.",
+        }),
+      );
+      assert.equal(saved.status, "saved");
+      await writer.event("session_shutdown");
+      const h = host(cwd, true, "read", false, { auto: true });
+      h.ctx.mode = "tui";
+      let priv = false;
+      h.events.on("principal:work-root:v1", (q) => {
+        q.installed?.();
+        if (!priv) q.allow();
+      });
+      await h.event("session_start");
+      try {
+        const turn = {
+          messageType: "user",
+          prompt: "bronze railing",
+          systemPromptOptions: { sections: {} },
+        };
+        await h.event("before_agent_start", turn);
+        assert.equal(
+          turn.systemPromptOptions.sections.project_memory,
+          undefined,
+        );
+        const messages = [
+          { role: "system", timestamp: 0 },
+          { role: "user", timestamp: 1 },
+          { role: "assistant", timestamp: 2 },
+          { role: "user", timestamp: 3 },
+        ];
+        const one = await h.temporary(messages);
+        assert.equal(messages.length, 4);
+        assert.equal(one.length, 5);
+        assert.equal(one[3].customType, "bookie-project-reminder-v1");
+        assert.ok(one[3].content.includes(saved.readBack.value));
+        assert.ok(one[3].content.includes("bronze handles"));
+        await h.event("before_agent_start", turn);
+        const two = await h.temporary([
+          ...messages,
+          { role: "user", timestamp: 4 },
+        ]);
+        assert.deepEqual(two[3], one[3]);
+        if (lost === "owner") h.revoke();
+        if (lost === "branch") await h.event("session_tree");
+        if (lost === "destination") await h.event("model_select");
+        if (lost === "private") priv = true;
+        if (lost === "anchor") messages.pop();
+        if (lost === "source") {
+          const storage = join(home, "bookie-project-memory");
+          const ledger = (await readdir(storage)).find((d) =>
+            d.startsWith("ledger-"),
+          );
+          const file = join(storage, ledger, "vault", saved.readBack.value);
+          await writeFile(
+            file,
+            (await readFile(file, "utf8")).replace(
+              "bronze handles",
+              "tin handles",
+            ),
+          );
+        }
+        assert.deepEqual(await h.temporary(messages), messages);
+      } finally {
+        await h.event("session_shutdown");
+      }
+    },
+  );
+}

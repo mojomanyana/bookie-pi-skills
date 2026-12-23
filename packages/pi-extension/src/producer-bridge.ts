@@ -522,6 +522,35 @@ export function registerProducerBridge(
     context = undefined;
   });
   return {
+    // Only drain the work already in flight for this root. This never starts a
+    // scan, retries a refused registration or opts a session into capture.
+    async waitForPendingSync(ctx: ExtensionContext) {
+      const active = context,
+        start = epoch;
+      if (
+        !active ||
+        !enabled() ||
+        active.sessionManager !== ctx.sessionManager ||
+        active.cwd !== ctx.cwd
+      )
+        return false;
+      const pending = tail;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const settled = await Promise.race([
+          pending.then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((finish) => {
+            timer = setTimeout(() => finish(false), 3200);
+          }),
+        ]);
+        return settled && active === context && start === epoch && enabled();
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
     captureCheckpointResult(
       ctx: ExtensionContext,
       grant: ReferenceCaptureGrant,

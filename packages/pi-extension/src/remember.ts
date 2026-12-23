@@ -1,3 +1,4 @@
+import { notifyWork } from "./follow-up.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -47,6 +48,8 @@ export interface ProjectNote extends EvidenceSelection {
   title: string;
   summary: string;
   nextAction?: string;
+  doneWhen?: string;
+  after?: string;
   deliveryUrl?: string;
   openChoice?: string;
   choiceOptions?: string[];
@@ -62,6 +65,8 @@ function checkNote(note: ProjectNote): boolean {
         "evidenceCallIds",
         "includeEvidence",
         "nextAction",
+        "doneWhen",
+        "after",
         "deliveryUrl",
         "openChoice",
         "choiceOptions",
@@ -80,6 +85,12 @@ function checkNote(note: ProjectNote): boolean {
     !containsDetectedSecret(note.title + "\n" + note.summary) &&
     // Next actions use the same bounded, non-sensitive line shape, not choice semantics.
     (note.nextAction === undefined || validOpenChoice(note.nextAction)) &&
+    (note.doneWhen === undefined ||
+      (!!note.nextAction && validOpenChoice(note.doneWhen))) &&
+    (note.after === undefined ||
+      (!!note.nextAction &&
+        typeof note.after === "string" &&
+        /^w-[a-f0-9]{32}$/u.test(note.after))) &&
     (note.openChoice === undefined || validOpenChoice(note.openChoice)) &&
     ((note.choiceOptions === undefined &&
       note.choiceRecommendation === undefined) ||
@@ -139,7 +150,7 @@ export function rememberTool(
       delivery?: ReturnType<typeof deliveryForCheckpoint>,
     ) {
       if (!checkNote(note)) throw Error();
-      const { title, summary, deliveryUrl, nextAction } = note;
+      const { title, summary, deliveryUrl, nextAction, doneWhen, after } = note;
       const legacyChoice = markedOpenChoice(summary, true);
       const choice = note.openChoice?.trim() ?? legacyChoice;
       const guidance = note.choiceOptions?.length
@@ -316,6 +327,7 @@ export function rememberTool(
               : []),
             ...(guidance ? [{ choiceGuidance: guidance }] : []),
             ...(nextAction ? [{ nextAction }] : []),
+            ...(doneWhen || after ? [{ doneWhen, after }] : []),
             ...(attached.length || missing.length
               ? [{ evidence: attached, missing }]
               : []),
@@ -348,6 +360,14 @@ export function rememberTool(
             ...(evidenceText ? { evidence: evidenceText } : {}),
             ...(choice ? { "unresolved-work": choice } : {}),
             ...(nextAction ? { "next-action": nextAction } : {}),
+            ...(doneWhen || after
+              ? {
+                  validation: [
+                    ...(after ? ["Prerequisite " + after] : []),
+                    ...(doneWhen ? ["Required check. " + doneWhen] : []),
+                  ].join("\n"),
+                }
+              : {}),
           },
         },
         ctx.sessionManager.getSessionId(),
@@ -469,8 +489,23 @@ export function rememberTool(
       }
       await managed.refreshDashboard(ctx);
       await guard();
+      const director =
+        nextAction && managed.isAutoEnabled(ctx)
+          ? await notifyWork(
+              pi,
+              ctx,
+              ticket,
+              path,
+              nextAction,
+              guard,
+              doneWhen,
+              after,
+            )
+          : undefined;
+      if (nextAction) await guard();
       return {
         status: outcome,
+        ...(director ? { director } : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
           ? {
@@ -490,7 +525,7 @@ export function rememberTool(
     name: "bookie_remember",
     label: "Remember project note",
     description:
-      "Save a bounded routine project decision or outcome as untrusted project context. Schema validation enforces the limits; correct a rejected input and retry. For a completed task, link receipts with includeEvidence. Put a known work step in nextAction; use openChoice only for a decision the user still owns, once per decision. Neither grants permission. A saved reply's readBack gives exact bookie_read parameters. If a save may have happened without confirmation, recall the note before retrying; on recall, reuse saved receipts. Exclude personal information, private sources and credentials.",
+      "Save bounded untrusted context. Schema validation enforces the limits. Correct rejected input and retry. Use includeEvidence for completed work, nextAction for a known step and openChoice once per user decision. None grants permission. Only a director receipt confirms tracking. Use readBack with bookie_read. If a write was uncertain, recall the note before retrying and reuse saved receipts. Exclude personal data, private sources and credentials.",
     parameters: Type.Object(
       {
         title: Type.String({ minLength: 1, maxLength: 120 }),
@@ -523,6 +558,20 @@ export function rememberTool(
             maxLength: 240,
             description:
               "Known next work step, including already-authorized work.",
+          }),
+        ),
+        doneWhen: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 240,
+            description: "Observable success condition for nextAction.",
+          }),
+        ),
+        after: Type.Optional(
+          Type.String({
+            pattern: "^w-[a-f0-9]{32}$",
+            description:
+              "Wait for this project's prerequisite director.id to be verified.",
           }),
         ),
         openChoice: Type.Optional(
@@ -584,6 +633,9 @@ export function rememberTool(
         if (!checkNote(params)) throw invalid;
         const note = {
           ...params,
+          ...(params.doneWhen === undefined
+            ? {}
+            : { doneWhen: params.doneWhen.trim() }),
           title: params.title.trim(),
           summary: params.summary.trim(),
           ...(params.nextAction === undefined
@@ -642,7 +694,7 @@ export function rememberTool(
           ],
           details: receipt,
         };
-        filter.remember(callId, result, scope.assertCurrent);
+        filter.remember(callId, result, scope.assertCurrent, "save");
         return result;
       } catch (error) {
         if (error === invalid) throw error;
