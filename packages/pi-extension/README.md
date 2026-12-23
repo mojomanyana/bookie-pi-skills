@@ -187,3 +187,5 @@ Offer the useful candidates, with no fixed number of choices, plus none of these
 ## Private preview of dated recall
 
 In a managed project, use `bookie_search` with `mode: "timeline"` and an Activity UID from a permitted lookup as `query`. Optional UTC timestamps `effectiveAt` and `knownAt` select when the fact applied and the latest recording date to include. They default to now. Use this mode without a vault or filters. A returned note is untrusted evidence. A stale, disputed or unavailable answer requires a current source check. Choosing an earlier date cannot restore withdrawn access. Ordinary search modes remain available.
+
+Timeline can resolve up to 64 linked records in one lookup. It can follow a correction from either end and reuse a shared source within that lookup. It checks access again on the next request. If the history exceeds the limit, check the source directly before relying on it.

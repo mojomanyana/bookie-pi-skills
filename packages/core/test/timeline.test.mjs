@@ -260,3 +260,43 @@ test("a current observation expires when a scheduled correction becomes effectiv
     Date.now = now;
   }
 });
+
+test("every authorized anchor in a bounded correction family resolves to the same decision", async (t) => {
+  const { ask, save, denied } = await kit(t);
+  let prev = await save(1, "Card 1");
+  for (let i = 2; i <= 64; i++)
+    prev = await save(i, "Card " + i, 1, 1, [replaces(prev)]);
+  const initial = await ask(1);
+  assert.equal(initial.status, "current");
+  assert.equal(initial.item.title, "Card 64");
+  for (const id of [32, 33, 64]) assert.deepEqual(await ask(id), initial);
+  denied.add(uid(17));
+  assert.deepEqual(await ask(64), absent);
+  denied.clear();
+  await save(65, "Card 65", 1, 1, [replaces(prev)]);
+  assert.deepEqual(await ask(1), absent);
+  assert.deepEqual(await ask(65), absent);
+});
+
+test("shared current prerequisites can reach the last correction without consuming the traversal allowance twice", async (t) => {
+  const { ask, save, denied } = await kit(t);
+  let latest = await save(1, "Leaf");
+  for (let i = 2; i <= 24; i++)
+    latest = await save(i, "Leaf " + i, 1, 1, [replaces(latest)]);
+  const a = await save(25, "One", 2, 2, [needs(latest)]);
+  const b = await save(26, "Two", 2, 2, [needs(latest)]);
+  await save(27, "Decision", 3, 3, [needs(a), needs(b)]);
+  const result = await ask(27);
+  assert.equal(result.status, "current");
+  assert.deepEqual(result.inputs.map((i) => i.uid).sort(), [
+    uid(24),
+    uid(25),
+    uid(26),
+  ]);
+  await save(28, "Other version", 4, 4, [replaces(latest)]);
+  assert.deepEqual(await ask(27), { status: "stale" });
+  await save(29, "Disagreement", 4, 4, [replaces(latest)]);
+  assert.deepEqual(await ask(27), { status: "disputed" });
+  denied.add(uid(29));
+  assert.deepEqual(await ask(27), absent);
+});

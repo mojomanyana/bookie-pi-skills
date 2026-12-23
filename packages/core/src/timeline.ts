@@ -142,22 +142,26 @@ function answer(
     }
     return sets.values();
   };
-  const visible = new Set<string>();
+  // Resolve a correction family while validating it. Publish the result only
+  // after every visible branch and its required sources passed disclosure.
+  const resolved = new Map<string, Node | Gap>();
   const path = new Set<string>();
-  let inspected = 0;
+  let ascents = 0,
+    inspected = 0;
   function disclose(uid: string, depth: number): boolean {
     if (depth > 12 || path.has(uid)) return false;
-    if (visible.has(uid)) return true;
+    if (resolved.has(uid)) return true;
     let n = available(uid);
     if (!n) return false;
     while (n.parent) {
-      if (++inspected > linkLimit) return false;
+      if (++ascents > linkLimit) return false;
       const p = permitted(n.parent);
       if (!p || (n.parent.hash && n.parent.hash !== p.item.source.sourceHash))
         return false;
       n = p;
     }
     const chain: Node[] = [n];
+    let disputed = false;
     const ids: string[] = [];
     try {
       for (const member of chain) {
@@ -171,7 +175,9 @@ function answer(
           return false;
         ids.push(key);
         path.add(key);
-        for (const next of successors.all(key, effective, known)) {
+        const nextRows = successors.all(key, effective, known);
+        if (nextRows.length > 1) disputed = true;
+        for (const next of nextRows) {
           const child = available(String(next.uid));
           if (
             !child?.parent ||
@@ -194,51 +200,17 @@ function answer(
             return false;
         }
       }
-      ids.forEach((k) => visible.add(k));
+      const tip = chain[chain.length - 1]!;
+      const outcome = disputed ? "disputed" : tip.stale ? "stale" : tip;
+      ids.forEach((k) => resolved.set(k, outcome));
       return true;
     } finally {
       ids.forEach((k) => path.delete(k));
     }
   }
   if (!disclose(id, 0)) return unavailable();
+  const root = resolved.get(id) ?? "unavailable";
   let visits = 0;
-  const family = (uid: string): Node | Gap => {
-    const seen = new Set<string>();
-    let n = available(uid);
-    if (!n) return "unavailable";
-    while (n.parent) {
-      if (++visits > linkLimit || seen.has(n.item.uid) || !n.safe)
-        return "unavailable";
-      seen.add(n.item.uid);
-      const p = permitted(n.parent);
-      if (!p || (n.parent.hash && p.item.source.sourceHash !== n.parent.hash))
-        return "unavailable";
-      n = p;
-    }
-    seen.clear();
-    for (;;) {
-      if (
-        ++visits > linkLimit ||
-        seen.has(n.item.uid) ||
-        hidden.has(n.item.uid) ||
-        !n.safe
-      )
-        return "unavailable";
-      seen.add(n.item.uid);
-      const next = successors.all(n.item.uid, effective, known);
-      if (next.length === 0) return n.stale ? "stale" : n;
-      if (next.length !== 1) return "disputed";
-      const child = available(String(next[0]?.uid));
-      if (
-        !child?.parent ||
-        permitted(child.parent) !== n ||
-        (child.parent.hash && child.parent.hash !== n.item.source.sourceHash)
-      )
-        return "unavailable";
-      n = child;
-    }
-  };
-  const root = family(id);
   if (typeof root === "string") return { status: root };
   const checked = new Map<string, Source>();
   const visiting = new Set<string>();
@@ -256,12 +228,13 @@ function answer(
           if (
             !direct ||
             !r.hash ||
-            (!visible.has(r.uid) && !disclose(r.uid, depth + 1))
+            (!resolved.has(r.uid) && !disclose(r.uid, depth + 1))
           ) {
             gap = "unavailable";
             continue;
           }
-          const current = family(r.uid);
+          if (++visits > linkLimit) return "unavailable";
+          const current = resolved.get(r.uid) ?? "unavailable";
           if (typeof current === "string") {
             if (current === "unavailable" || gap !== "unavailable")
               gap = current;
