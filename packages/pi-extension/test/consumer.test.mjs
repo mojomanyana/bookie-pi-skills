@@ -677,6 +677,70 @@ test("context restoration withholds earlier outputs when a later aggregate check
   assert.ok(!JSON.stringify(reset).includes("PROTECTED"));
 });
 
+test("ordinary history only exposes arguments with the validated Bookie result", async () => {
+  const { createBookieContextFilter } =
+    await import("../dist/context-filter.js");
+  const handlers = new Map();
+  const filter = createBookieContextFilter({
+    on: (name, fn) => handlers.set(name, fn),
+  });
+  const call = {
+    type: "toolCall",
+    id: "a",
+    name: "bookie_remember",
+    arguments: { summary: "PRIVATE note" },
+  };
+  const other = {
+    type: "toolCall",
+    id: "b",
+    name: "read",
+    arguments: { path: "public.txt" },
+  };
+  const reply = {
+    role: "toolResult",
+    toolName: call.name,
+    toolCallId: call.id,
+    content: [{ type: "text", text: "PRIVATE receipt" }],
+  };
+  const text = { type: "text", text: "Keep this decision." };
+  const messages = [{ role: "assistant", content: [text, call, other] }, reply];
+  const saved = structuredClone(messages);
+  const run = async () =>
+    (await handlers.get("context")({ messages })).messages;
+  const closed = async () => {
+    const hidden = await run();
+    assert.doesNotMatch(JSON.stringify(hidden), /PRIVATE/);
+    assert.deepEqual(hidden[0].content, [
+      text,
+      { ...call, arguments: {} },
+      other,
+    ]);
+    assert.deepEqual(messages, saved);
+  };
+  await closed();
+  filter.remember(call.id, reply, async () => {});
+  assert.equal((await run())[0], messages[0]);
+  const earlier = {
+    role: "assistant",
+    content: [{ ...call, arguments: { summary: "OLD ARG" } }],
+  };
+  const history = [
+    earlier,
+    { ...reply, content: [{ type: "text", text: "OLD RESULT" }] },
+    ...messages,
+  ];
+  const combined = (await handlers.get("context")({ messages: history }))
+    .messages;
+  assert.doesNotMatch(JSON.stringify(combined), /OLD/);
+  assert.equal(combined[2], messages[0]);
+  handlers.get("model_select")();
+  await closed();
+  filter.remember(call.id, reply, async () => {
+    throw Error("revoked");
+  });
+  await closed();
+});
+
 test("single-result context revalidates once per request without retaining validity", async () => {
   const { createBookieContextFilter } =
     await import("../dist/context-filter.js");

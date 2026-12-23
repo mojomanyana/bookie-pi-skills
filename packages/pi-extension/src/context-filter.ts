@@ -177,9 +177,12 @@ function view(result: Result, text?: string): Result {
   };
 }
 
-// Native summary inputs bypass the ordinary context hook. A summary can outlive
-// every current grant. Replace only prepared messages, never the branch entries.
-function summaryMessage(m: Message): Message {
+// Check the parent message as well as the call id. Providers can reuse ids.
+// Summary requests never receive a live grant.
+function withoutPrivateCalls(
+  m: Message,
+  visible?: (id: string, name: string) => boolean,
+): Message {
   if (m.role === "toolResult" && m.toolName.startsWith("bookie_"))
     return view(
       m,
@@ -190,15 +193,21 @@ function summaryMessage(m: Message): Message {
     );
   if (
     m.role !== "assistant" ||
+    !Array.isArray(m.content) ||
     !m.content.some(
-      (b) => b.type === "toolCall" && b.name.startsWith("bookie_"),
+      (b) =>
+        b.type === "toolCall" &&
+        b.name.startsWith("bookie_") &&
+        !visible?.(b.id, b.name),
     )
   )
     return m;
   return {
     ...m,
     content: m.content.map((b) =>
-      b.type === "toolCall" && b.name.startsWith("bookie_")
+      b.type === "toolCall" &&
+      b.name.startsWith("bookie_") &&
+      !visible?.(b.id, b.name)
         ? { type: b.type, id: b.id, name: b.name, arguments: {} }
         : b,
     ),
@@ -213,7 +222,7 @@ export function filterSummary(
     if (!p.userWantsSummary) return;
     for (const [i, entry] of p.entriesToSummarize.entries()) {
       if (entry.type !== "message") continue;
-      const message = summaryMessage(entry.message);
+      const message = withoutPrivateCalls(entry.message);
       if (message !== entry.message)
         p.entriesToSummarize[i] = { ...entry, message };
     }
@@ -223,14 +232,14 @@ export function filterSummary(
     const current = p[part];
     let copy: Message[] | undefined;
     for (const [i, original] of current.entries()) {
-      const next = summaryMessage(original);
+      const next = withoutPrivateCalls(original);
       if (next !== original) (copy ??= current.slice())[i] = next;
     }
     if (copy) p[part] = copy;
   }
 }
 
-/** Filters only Bookie-owned tool results; quotations in other messages are outside this boundary. */
+/** Filters only Bookie-owned tool calls and results; quotations in other messages are outside this boundary. */
 export function createBookieContextFilter(pi: ExtensionAPI) {
   const live = new Map<string, Entry>();
   const locators = new Map<string, Entry>();
@@ -255,9 +264,12 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
   pi.on("session_tree", reset);
   pi.on("context", async (event) => {
     const selectedEpoch = epoch;
-    const messages = [];
+    const messages: Message[] = [];
+    let parent: Message | undefined;
     const checked: {
+      parent: Message | undefined;
       callId: string;
+      name: string;
       entry: { hash: string; assertCurrent: () => Promise<void> };
     }[] = [];
     const retire = (
@@ -271,6 +283,8 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     let invalidated = false;
     let expiredSource = false;
     for (const message of event.messages) {
+      if (message.role === "assistant") parent = message;
+      else if (message.role !== "toolResult") parent = undefined;
       if (
         message.role !== "toolResult" ||
         !message.toolName.startsWith("bookie_")
@@ -307,7 +321,12 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
           } else {
             if (!entry.inspect) await entry.assertCurrent();
             valid = true;
-            checked.push({ callId: message.toolCallId, entry });
+            checked.push({
+              parent,
+              callId: message.toolCallId,
+              name: message.toolName,
+              entry,
+            });
           }
         } catch {
           retire(message.toolCallId, entry);
@@ -335,22 +354,29 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         }
       }
     }
-    if (
+    const revoked =
       invalidated ||
       epoch !== selectedEpoch ||
-      checked.some(({ callId, entry }) => lookup(callId) !== entry)
-    ) {
-      return {
-        messages: messages.map((message) => {
-          if (
-            message.role !== "toolResult" ||
-            !message.toolName.startsWith("bookie_") ||
-            publicFailure(message)
-          )
-            return message;
-          return view(message, referenceNotice(message.content));
-        }),
-      };
+      checked.some(({ callId, entry }) => lookup(callId) !== entry);
+    // An assistant's arguments may contain the full note even when the
+    // corresponding result is only a locator. Use the same live checks for both.
+    for (const [i, message] of messages.entries()) {
+      if (message.role === "assistant")
+        messages[i] = withoutPrivateCalls(
+          message,
+          (id, name) =>
+            !revoked &&
+            checked.some(
+              (c) => c.parent === message && c.callId === id && c.name === name,
+            ),
+        );
+      else if (
+        revoked &&
+        message.role === "toolResult" &&
+        message.toolName.startsWith("bookie_") &&
+        !publicFailure(message)
+      )
+        messages[i] = view(message, referenceNotice(message.content));
     }
     return { messages };
   });
