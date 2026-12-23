@@ -6,6 +6,7 @@ import {
 import type {
   ExtensionAPI,
   SessionBeforeCompactEvent,
+  SessionBeforeTreeEvent,
 } from "@earendil-works/pi-coding-agent";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -203,7 +204,21 @@ function summaryMessage(m: Message): Message {
     ),
   };
 }
-export function filterSummary(p: Preparation) {
+export function filterSummary(
+  p: Preparation | SessionBeforeTreeEvent["preparation"],
+) {
+  // Pi keeps the same collection for the tree summarizer. Replace slots in
+  // this temporary list, never the entries shared with the session manager.
+  if ("entriesToSummarize" in p) {
+    if (!p.userWantsSummary) return;
+    for (const [i, entry] of p.entriesToSummarize.entries()) {
+      if (entry.type !== "message") continue;
+      const message = summaryMessage(entry.message);
+      if (message !== entry.message)
+        p.entriesToSummarize[i] = { ...entry, message };
+    }
+    return;
+  }
   for (const part of ["messagesToSummarize", "turnPrefixMessages"] as const) {
     const current = p[part];
     let copy: Message[] | undefined;

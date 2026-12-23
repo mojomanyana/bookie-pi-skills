@@ -812,6 +812,13 @@ export default function registerBookie(pi: ExtensionAPI): void {
     ),
   );
 
+  pi.on("session_before_tree", (event) => {
+    try {
+      filterSummary(event.preparation);
+    } catch {
+      return { cancel: true };
+    }
+  });
   pi.on("session_before_compact", async (event, ctx) => {
     try {
       filterSummary(event.preparation);

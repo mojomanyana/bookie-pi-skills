@@ -2589,6 +2589,34 @@ test("native summary preparation replaces only Bookie calls and results in both 
     read,
   ];
   const copy = structuredClone(branch);
+  const [tree] = registeredExtension().handlers.get("session_before_tree");
+  const original = branch.map((message, id) => ({
+    type: "message",
+    id,
+    message,
+  }));
+  const entries = original.slice();
+  const navigate = (entriesToSummarize, userWantsSummary) =>
+    tree({ preparation: { entriesToSummarize, userWantsSummary } });
+  assert.equal(await navigate(entries, false), undefined);
+  assert.deepEqual(entries, original);
+  assert.equal(await navigate(entries, true), undefined);
+  assert.doesNotMatch(JSON.stringify(entries), /private/);
+  assert.deepEqual(entries[1].message.content, [
+    said,
+    { ...call, arguments: {} },
+    other,
+  ]);
+  assert.equal(entries[0], original[0]);
+  assert.equal(entries[3], original[3]);
+  assert.equal(original[2].message, reply);
+  assert.deepEqual(await navigate(Object.freeze(original), true), {
+    cancel: true,
+  });
+  assert.deepEqual(
+    original.map((entry) => entry.message),
+    copy,
+  );
   for (const reason of ["manual", "threshold", "overflow"]) {
     const preparation = {
       messagesToSummarize: branch,
