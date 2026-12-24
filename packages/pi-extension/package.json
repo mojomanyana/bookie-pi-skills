@@ -1,6 +1,6 @@
 {
   "name": "pi-bookie",
-  "version": "1.5.0",
+  "version": "1.6.0-v4.1",
   "private": false,
   "repository": {
     "type": "git",
@@ -12,7 +12,8 @@
     "pi-package"
   ],
   "files": [
-    "dist",
+    "dist/checkpoint-metadata.js",
+    "dist/checkpoint-metadata.d.ts",
     "src",
     "skills",
     "README.md",
@@ -37,7 +38,7 @@
   },
   "dependencies": {
     "mdast-util-from-markdown": "^2.0.3",
-    "pi-bookie-core": "1.5.0"
+    "pi-bookie-core": "1.6.0-v4.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

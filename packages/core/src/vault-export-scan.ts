@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { posix, resolve } from "node:path";
+import { commitDirectory } from "./commit-directory.js";
 import { fileURLToPath } from "node:url";
 
 import { loadConcept } from "./concept-loader.js";
@@ -480,12 +481,15 @@ export async function scanGitCommitForExport(
   throwIfAborted(signal);
   let sourceCommit: string | undefined;
   let source: LocalGitCommitRoot;
+  let scope: Awaited<ReturnType<typeof commitDirectory>>;
   try {
+    scope = await commitDirectory(root, signal);
     source = await readLocalGitCommitRoot(
-      root,
+      scope.directory,
       sourceRef,
       limits.maxEntries,
       signal,
+      scope.suffix,
     );
     sourceCommit = source.commit;
   } catch (error) {
@@ -528,7 +532,7 @@ export async function scanGitCommitForExport(
     return failedResult(root, collector, sourceCommit);
   }
 
-  const batch = new GitBatchReader(root, signal);
+  const batch = new GitBatchReader(scope.directory, signal);
   try {
     const validators = await getSchemaValidators();
     const manifestBytes = await batch.bytes(
@@ -549,7 +553,7 @@ export async function scanGitCommitForExport(
     }
 
     const active = await expandLocalGitCommitTree(
-      root,
+      scope.directory,
       source,
       limits.maxEntries,
       manifest.policy.exclude,
@@ -990,6 +994,7 @@ export async function scanGitCommitForExport(
 
     collector.redactFiles(redactedPaths);
     await batch.finish();
+    await scope.recheck();
     throwIfAborted(signal);
     const diagnostics = collector.finish();
     const complete = collector.complete && !reachedBound;

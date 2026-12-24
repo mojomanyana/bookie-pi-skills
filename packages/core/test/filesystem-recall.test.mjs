@@ -358,3 +358,25 @@ test("suggestions reject invalid input, keep 1–50 limits and honor cancellatio
     { name: "AbortError" },
   );
 });
+
+test("only a complete empty term scan can revalidate its source without returning an inventory", async (t) => {
+  const { root, put } = await fixture(t);
+  const request = { mode: "terms", query: "mossbinder" };
+  const checks = [];
+  const opts = { onEmptySource: (check) => checks.push(check) };
+  const missed = await recallVault(root, request, opts);
+  assert.equal(checks.length, 1);
+  assert.equal(await checks[0](), true);
+  assert.deepEqual(missed, await recallVault(root, request));
+  await assert.rejects(checks[0](AbortSignal.abort()));
+  await put(820, "A mossbinder", "Record.", "2026-11-01T09:00:00Z");
+  assert.equal(await checks[0](), false);
+  assert.equal((await recallVault(root, request, opts)).matchedCount, 1);
+  await recallVault(root, { mode: "recent" }, opts);
+  await writeFile(
+    join(root, "projects/fixture/activities/broken.md"),
+    "Broken.",
+  );
+  await recallVault(root, { mode: "terms", query: "anothermissingword" }, opts);
+  assert.equal(checks.length, 1);
+});

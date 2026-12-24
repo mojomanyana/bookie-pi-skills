@@ -499,7 +499,13 @@ test("inspect truncates exact UTF-8 prefixes and fails exact selectors closed", 
 
 test("inspect and search agree on case-sensitive reserved basenames", async (t) => {
   const { root } = await temporaryVault(t);
-  await writeTask(root, "INDEX.md", {
+  // The root already has a required lowercase index. Use a subdirectory
+  // where a case-insensitive volume can create a distinct uppercase entry.
+  const target =
+    process.platform === "win32"
+      ? "projects/fixture/tasks/INDEX.md"
+      : "INDEX.md";
+  await writeTask(root, target, {
     uid: taskUid("43"),
     title: "Uppercase index query target",
   });
@@ -510,10 +516,10 @@ test("inspect and search agree on case-sensitive reserved basenames", async (t) 
 
   const searched = await searchVault(root, { query: "Uppercase index" });
   assert.equal(searched.matchedCount, 1);
-  assert.equal(searched.results[0].source.path, "/INDEX.md");
-  const inspected = await inspectConcept(root, { path: "/INDEX.md" });
+  assert.equal(searched.results[0].source.path, "/" + target);
+  const inspected = await inspectConcept(root, { path: "/" + target });
   assert.equal(inspected.ok, true, JSON.stringify(inspected.diagnostics));
-  assert.equal(inspected.source.path, "/INDEX.md");
+  assert.equal(inspected.source.path, "/" + target);
 
   const gitHazard = await searchVault(root, {
     query: "Portable Git metadata hazard",

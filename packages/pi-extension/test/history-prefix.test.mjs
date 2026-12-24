@@ -180,3 +180,31 @@ test("a retained follow-up locates only its exact permitted result and discloses
     undefined,
   );
 });
+
+test("an alternate tool payload cannot restore a withheld answer or override authorized text", async () => {
+  const handlers = new Map();
+  const filter = createBookieContextFilter({
+    on: (name, fn) => handlers.set(name, fn),
+  });
+  const message = {
+    role: "toolResult",
+    toolName: "bookie_search",
+    toolCallId: "one",
+    isError: false,
+    content: [{ type: "text", text: "observed result" }],
+    structuredContent: "unapproved result",
+    nestedCalls: [{ out: "unapproved result" }],
+  };
+  const project = async () =>
+    (await handlers.get("context")({ messages: [message] })).messages[0];
+  filter.remember("one", message, async () => {});
+  const allowed = await project();
+  assert.equal(allowed.content[0].text, "observed result");
+  assert.doesNotMatch(JSON.stringify(allowed), /unapproved/);
+  filter.reset();
+  assert.doesNotMatch(
+    JSON.stringify(await project()),
+    /observed result|unapproved/,
+  );
+  assert.equal(message.structuredContent, "unapproved result");
+});

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  sep,
+  join,
+  normalize,
+  resolve,
+} from "node:path";
 import test from "node:test";
 import { ESLint } from "eslint";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
@@ -69,7 +77,7 @@ function filesBelow(path) {
 }
 
 function repoPath(absolute) {
-  return absolute.slice(root.length + 1);
+  return absolute.slice(root.length + 1).replaceAll("\\", "/");
 }
 
 function workflowActions(source) {
@@ -202,7 +210,7 @@ test("local Markdown links resolve", () => {
 
       const pathOnly = decodeURIComponent(destination.split("#", 1)[0]);
       const bundleRoot = vaultRoots.find((vaultRoot) =>
-        file.startsWith(`${vaultRoot}/`),
+        file.startsWith(vaultRoot + sep),
       );
       const target = pathOnly.startsWith("/")
         ? normalize(resolve(bundleRoot ?? root, `.${pathOnly}`))
@@ -231,7 +239,7 @@ test("example vault follows the minimum OKF v0.2 envelope", () => {
   const conceptFiles = filesBelow("examples/vault").filter(
     (path) =>
       extname(path) === ".md" &&
-      !["index.md", "log.md"].includes(path.split("/").at(-1)),
+      !["index.md", "log.md"].includes(basename(path)),
   );
   assert.ok(
     conceptFiles.length > 0,
@@ -372,7 +380,7 @@ test("toolchain, workspaces, and lockfile versions stay aligned", () => {
   const coreVersion = JSON.parse(
     readFileSync(resolve(root, "packages/core/package.json"), "utf8"),
   ).version;
-  assert.match(coreVersion, /^\d+\.\d+\.\d+$/);
+  assert.match(coreVersion, /^\d+\.\d+\.\d+(?:-v4\.[1-9]\d*)?$/);
   for (const workspacePath of workspacePaths) {
     const manifest = JSON.parse(
       readFileSync(resolve(root, workspacePath, "package.json"), "utf8"),
@@ -470,7 +478,7 @@ test("OKF and example profile versions stay aligned", () => {
   for (const file of filesBelow("examples/vault").filter(
     (path) =>
       extname(path) === ".md" &&
-      !["index.md", "log.md"].includes(path.split("/").at(-1)),
+      !["index.md", "log.md"].includes(basename(path)),
   )) {
     const frontmatter = readFileSync(file, "utf8").split("\n---\n", 1)[0];
     const conceptProfile = frontmatter.match(
@@ -507,12 +515,12 @@ test("backlog dependencies, states, and completion evidence stay coherent", () =
   );
   const validSpecIds = new Set(
     filesBelow("docs/specs").map(
-      (path) => `SPEC-${path.split("/").at(-1).slice(0, 3)}`,
+      (path) => `SPEC-${basename(path).slice(0, 3)}`,
     ),
   );
   const validAdrIds = new Set(
     filesBelow("docs/architecture/decisions").map(
-      (path) => `ADR-${path.split("/").at(-1).slice(0, 4)}`,
+      (path) => `ADR-${basename(path).slice(0, 4)}`,
     ),
   );
 
@@ -659,10 +667,10 @@ test("numbered requirements, specifications, and ADRs have no gaps", () => {
     ...requirements.matchAll(/^\|\s*(REQ-\d{3})\s*\|/gm),
   ].map((match) => match[1]);
   const specificationIds = filesBelow("docs/specs").map(
-    (path) => `SPEC-${path.split("/").at(-1).slice(0, 3)}`,
+    (path) => `SPEC-${basename(path).slice(0, 3)}`,
   );
   const adrIds = filesBelow("docs/architecture/decisions").map(
-    (path) => `ADR-${path.split("/").at(-1).slice(0, 4)}`,
+    (path) => `ADR-${basename(path).slice(0, 4)}`,
   );
 
   assertSequential(requirementIds, "Requirement");

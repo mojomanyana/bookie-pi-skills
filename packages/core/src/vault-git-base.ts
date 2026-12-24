@@ -890,8 +890,12 @@ export async function readLocalGitCommitRoot(
   sourceRef: string,
   maximumEntries: number,
   signal: AbortSignal | undefined,
+  directorySuffix = "",
 ): Promise<LocalGitCommitRoot> {
-  const resolved = await resolveGitBase(root, sourceRef, signal);
+  const original = await resolveGitBase(root, sourceRef, signal);
+  const prefix = [original.prefix, directorySuffix].filter(Boolean).join("/");
+  if (prefix !== "" && !validGitPath(prefix)) throw new GitFailure();
+  const resolved = { commit: original.commit, prefix };
   if (resolved.prefix !== "" && hasGitMetadataSegment(resolved.prefix)) {
     throw new GitFailure();
   }

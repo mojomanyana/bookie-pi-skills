@@ -125,3 +125,19 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-064 · Verified locally, private preview.** [Evidence](evidence/BK-060-064.md). Depend on BK-060. After a worker finishes, resolve an exact authorized Bookie registration on a fresh turn. Missing, stale, controlled, ambiguous and unrelated registrations reveal nothing. A locator confers no permission to read the report.
 
 **BK-065 · Verified locally, private preview.** [Evidence](evidence/BK-065.md). Depend on BK-060 and BK-064. Under SPEC-003, REQ-011, ADR-0013, ADR-0020 and ADR-0028, separate the bounded, validated next-action save locators from the eight live body slots. Keep the exact replay and withdrawal checks. Check a long request, restore, conflicting IDs, oversized input, mixed tools, batch revocation and a destination change. No change to canonical memory or automatic permission.
+
+**BK-066 · Ready, private evaluation.** [Local checks](evidence/BK-066.md). User request of 2026-12-23. SPEC-003 and ADR-0029. Depends on shipped managed recall BK-047. Verify that only a confirmed, unchanged implicit repeat can return a typed owner reference. Explicit text search, denied output, missing integration, changed versions and mixed package versions must preserve existing behavior.
+
+**BK-067 · Ready, private experiment.** [Local checks and bounded lookup measurements](evidence/BK-067.md). Depends on BK-066. Read existing Activity correction and dependency links under ADR-0030. Preserve lexical behavior. Evaluate accuracy, present-day disclosure and invalidation before proposing any default.
+
+**BK-068 · Verified locally, private candidate.** [Evidence](evidence/BK-068.md). Depends on BK-029 under SPEC-002. A Windows helper can exit cleanly before tree cleanup observes it. Preserve the existing confirmation rule on all outcomes. Check committed reads through deep Windows directories without widening the selected vault. Verify both platforms and retain the negative cases.
+
+**BK-069 · Verified locally, private v4 experiment.** [Evidence](evidence/BK-069.md). SPEC-003. Use structured questions in the managed dashboard and permit the authorized work owner to display the saved question before a decision. Exclude historical prose from scheduling and keep the underlying notes untouched. Depends on the managed dashboard and Director handoff.
+
+**BK-070 · Verified locally, private v4 check.** [Evidence](evidence/BK-070.md). SPEC-003, following BK-032. Pi prepares summaries directly from session entries. Keep direct Bookie results and arguments out of both parts of a summary without changing saved entries. Check recovery from a current source, refusal to summarize an unsafe preparation and preservation of unrelated results.
+
+**BK-071 · Verified locally, private v4 check.** [Evidence](evidence/BK-071.md). SPEC-003, following BK-032. When a read-only worker finishes, prevent a follow-up from racing an unfinished reference save. Bound the wait. Cover ordinary completion, cancellation, disabled capture, stale sessions and loss of confirmation.
+
+**BK-072 · Verified locally, private v4 check.** [Evidence](evidence/BK-072.md). [SPEC-003](../specs/003-pi-extension.md), following BK-071. Distribute the Pi source entry, skills and standalone checkpoint helper once. Check the archive contents, host loading, direct helper import and installed consumer on both platforms. Keep the core package and local build available.
+
+**BK-073 · Verified locally, private v4 check.** [Evidence](evidence/BK-073.md). [SPEC-002](../specs/002-core-and-cli.md), following BK-029. Publish complete test process identities before the cancellation exercise observes them. Keep all product timeouts, signal checks and teardown requirements unchanged.

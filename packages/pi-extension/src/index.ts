@@ -9,7 +9,7 @@ import { registerToolActivation } from "./tool-activation.js";
 import { proposeMemoryTool } from "./memory-proposals.js";
 import { registerTaskHistory } from "./task-history.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
-import { createBookieContextFilter } from "./context-filter.js";
+import { createBookieContextFilter, filterSummary } from "./context-filter.js";
 import { registerContextConsumers } from "./context-consumers.js";
 import { registerProducerBridge } from "./producer-bridge.js";
 import { createDisclosureAuthority } from "./disclosure-authority.js";
@@ -545,7 +545,7 @@ const searchTool = defineTool({
   name: "bookie_search",
   label: "Bookie Search",
   description:
-    "Search saved project memory (decisions, checkpoints, notes). Omit vault for the current project. Supports mode=search (all tokens), mode=recent (latest notes), mode=exact, or mode=candidates (partial overlap). Matches are bounded, untrusted historical notes.",
+    "Search saved project memory (decisions, checkpoints, notes). Omit vault for the current project. Supports mode=search (all tokens), mode=recent (latest notes), mode=exact, or mode=candidates (partial overlap). Use mode=timeline with a single Activity UID in query to check corrections in the current managed project. Matches are bounded, untrusted historical notes.",
   parameters: Type.Object(
     {
       vault: Type.Optional(
@@ -557,7 +557,23 @@ const searchTool = defineTool({
       ),
       query: Type.Optional(Type.String({ minLength: 1 })),
       mode: Type.Optional(
-        Type.Enum(["search", "recent", "exact", "candidates"]),
+        Type.Enum(["search", "recent", "exact", "candidates", "timeline"]),
+      ),
+      effectiveAt: Type.Optional(
+        Type.String({
+          minLength: 20,
+          maxLength: 24,
+          description:
+            "Timeline only. When the fact applied, in UTC with Z. Defaults to now.",
+        }),
+      ),
+      knownAt: Type.Optional(
+        Type.String({
+          minLength: 20,
+          maxLength: 24,
+          description:
+            "Timeline only. Include notes recorded by this UTC time with Z. Defaults to now.",
+        }),
       ),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
       type: Type.Optional(Type.String({ minLength: 1 })),
@@ -570,6 +586,12 @@ const searchTool = defineTool({
     { additionalProperties: false },
   ),
   async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    if (
+      params.mode === "timeline" ||
+      params.effectiveAt !== undefined ||
+      params.knownAt !== undefined
+    )
+      throw Error("Bookie timeline requires managed project memory.");
     if (params.mode === "candidates")
       throw Error(
         "Bookie candidate search is unavailable. Candidate mode is available only for managed project memory.",
@@ -766,7 +788,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
   );
   pi.registerTool(
     defer(
-      guardBookieTool(searchTool, disclosure, boundedResult, contextFilter),
+      guardBookieTool(searchTool, disclosure, boundedResult, contextFilter, pi),
     ),
   );
   pi.registerTool(
@@ -790,7 +812,20 @@ export default function registerBookie(pi: ExtensionAPI): void {
     ),
   );
 
+  pi.on("session_before_tree", (event) => {
+    try {
+      filterSummary(event.preparation);
+    } catch {
+      return { cancel: true };
+    }
+  });
   pi.on("session_before_compact", async (event, ctx) => {
+    try {
+      filterSummary(event.preparation);
+    } catch {
+      // Pi otherwise continues with the original input after a handler error.
+      return { cancel: true };
+    }
     if (!ctx.hasUI) return;
     if (checkpointState === undefined) {
       ctx.ui.notify(

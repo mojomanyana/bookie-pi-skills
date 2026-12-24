@@ -349,16 +349,31 @@ test("loader ownership is nominal in TypeScript", () => {
         JSON.stringify({ compilerOptions, files: [`${name}.ts`] }),
       );
     }
-    const compiler = resolve(fixtures, "../../../../node_modules/.bin/tsc");
+    const compiler = resolve(
+      fixtures,
+      "../../../../node_modules/typescript/bin/tsc",
+    );
     const valid = spawnSync(
-      compiler,
-      ["-p", join(directory, "tsconfig-valid.json"), "--pretty", "false"],
+      process.execPath,
+      [
+        compiler,
+        "-p",
+        join(directory, "tsconfig-valid.json"),
+        "--pretty",
+        "false",
+      ],
       { encoding: "utf8" },
     );
     assert.equal(valid.status, 0, valid.stdout || valid.stderr);
     const forged = spawnSync(
-      compiler,
-      ["-p", join(directory, "tsconfig-ownership.json"), "--pretty", "false"],
+      process.execPath,
+      [
+        compiler,
+        "-p",
+        join(directory, "tsconfig-ownership.json"),
+        "--pretty",
+        "false",
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(
@@ -371,8 +386,14 @@ test("loader ownership is nominal in TypeScript", () => {
       /LoadedConceptOwnership|loadedConceptOwnership|private/u,
     );
     const mutation = spawnSync(
-      compiler,
-      ["-p", join(directory, "tsconfig-mutation.json"), "--pretty", "false"],
+      process.execPath,
+      [
+        compiler,
+        "-p",
+        join(directory, "tsconfig-mutation.json"),
+        "--pretty",
+        "false",
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(

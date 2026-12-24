@@ -1,5 +1,9 @@
 # pi-bookie release notes
 
+## [1.6.0-v4.1]
+
+- Add time-aware recall, scoped recovery, and current-access checks for Pi history.
+
 ## [1.5.0] - 2026-12-23
 
 - An authorized parent session can recall bounded historical clues from a selected child project. It cannot use the clues to grant access or write to the child.

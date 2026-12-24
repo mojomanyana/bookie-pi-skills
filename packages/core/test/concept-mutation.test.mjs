@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { watch as watchDirectory } from "node:fs";
+import files from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import {
   chmod,
   cp,
@@ -93,6 +95,27 @@ function exactHash(bytes) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+// Native Windows cannot rename a directory while the staging file is open.
+// Pause at the real close so the same adversarial exchange happens before publish.
+function observeWindowsTemporary(t, directory, action) {
+  const open = files.open;
+  const hook = t.mock.method(files, "open", async (path, ...rest) => {
+    if (
+      typeof path !== "string" ||
+      !path.startsWith(join(directory, ".bookie-")) ||
+      !path.endsWith(".tmp")
+    )
+      return open(path, ...rest);
+    return action(path, () => open(path, ...rest));
+  });
+  syncBuiltinESMExports();
+  const restore = () => {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  return restore;
+}
 function nextMutationTemporary(directory) {
   let watcher;
   return new Promise((resolveTemporary, rejectTemporary) => {
@@ -1549,20 +1572,38 @@ test("an ancestor swap after staging fails without deleting or publishing outsid
   const directory = join(vault, "projects/fixture/tasks");
   const movedDirectory = join(vault, "projects/fixture/tasks-original");
   const outsideDirectory = join(parent, "outside-parent");
-  const staged = nextMutationTemporary(directory);
-
+  const marker = Buffer.from("outside marker must survive");
+  let outsideTemporary;
+  async function swap(temporaryName) {
+    await rename(directory, movedDirectory);
+    await mkdir(outsideDirectory);
+    outsideTemporary = join(outsideDirectory, temporaryName);
+    await writeFile(outsideTemporary, marker);
+    await symlink(
+      outsideDirectory,
+      directory,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  }
+  const windows = process.platform === "win32";
+  const staged = windows ? undefined : nextMutationTemporary(directory);
+  if (windows) {
+    observeWindowsTemporary(t, directory, async (path, open) => {
+      const handle = await open();
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        await swap(path.slice(directory.length + 1));
+      };
+      return handle;
+    });
+  }
   const mutation = createConcept(vault, {
     path: "projects/fixture/tasks/ancestor-swap.md",
     frontmatter: taskFrontmatter(taskUidA),
     bodyText: `\n${"x".repeat(900_000)}`,
   });
-  const temporaryName = await staged;
-  await rename(directory, movedDirectory);
-  await mkdir(outsideDirectory);
-  const outsideTemporary = join(outsideDirectory, temporaryName);
-  const marker = Buffer.from("outside marker must survive");
-  await writeFile(outsideTemporary, marker);
-  await symlink(outsideDirectory, directory);
+  if (!windows) await swap(await staged);
   const result = await mutation;
 
   assertRejected(result, "MUTATION-IO");
@@ -1736,7 +1777,18 @@ test("pre-publication cancellation and staging failure leave no target", async (
   const failedVault = await temporaryVault(t);
   const directory = join(failedVault.vault, "projects/fixture/tasks");
   const failedTarget = join(directory, "io-failure.md");
-  await chmod(directory, 0o500);
+  let refused = false;
+  // chmod cannot make a Windows directory unwritable. Inject EACCES at
+  // the same exclusive open and assert that the fault was reached.
+  const windows = process.platform === "win32";
+  if (windows)
+    observeWindowsTemporary(t, directory, () => {
+      refused = true;
+      throw Object.assign(Error("test-only denied staging open"), {
+        code: "EACCES",
+      });
+    });
+  else await chmod(directory, 0o500);
   let failed;
   try {
     failed = await createConcept(failedVault.vault, {
@@ -1745,8 +1797,9 @@ test("pre-publication cancellation and staging failure leave no target", async (
       bodyText: "",
     });
   } finally {
-    await chmod(directory, 0o700);
+    if (!windows) await chmod(directory, 0o700);
   }
+  if (windows) assert.equal(refused, true);
   assertRejected(failed, "MUTATION-IO");
   await assert.rejects(readFile(failedTarget), { code: "ENOENT" });
 });

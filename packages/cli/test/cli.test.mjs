@@ -16,12 +16,26 @@ import { OperationError, runReadOperation } from "../dist/operation-process.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 const cliPackage = resolve(repositoryRoot, "packages/cli");
 const corePackage = resolve(repositoryRoot, "packages/core");
 const cli = resolve(cliPackage, "dist/cli.js");
 const fixture = resolve(repositoryRoot, "fixtures/valid-vault");
+
+const windows = process.platform === "win32";
+const asImport = (name) =>
+  "--import=" + pathToFileURL(join(cliPackage, "test/fixtures", name)).href;
+const signalHook = windows ? asImport("windows-signals.mjs") : "";
+const preload = [asImport("parser-control.mjs"), signalHook]
+  .filter(Boolean)
+  .join(" ");
+const channels = windows
+  ? ["ignore", "pipe", "pipe", "ipc"]
+  : ["ignore", "pipe", "pipe"];
+const interrupt = (child, signal) =>
+  windows ? child.send(signal) : child.kill(signal);
 
 async function temporaryVault(t, git = false) {
   const parent = await mkdtemp(join(tmpdir(), "bookie-cli-"));
@@ -361,7 +375,7 @@ test("CLI source cannot reach filesystem-writing APIs", async () => {
       );
       assert.match(
         source,
-        /execFile\(\s*"taskkill",\s*\["\/PID", String\(child.pid\), "\/T", "\/F"\]/u,
+        /execFile\(\s*win32\.join\(systemRoot, "System32", "taskkill\.exe"\),\s*\["\/PID", String\(child.pid\), "\/T", "\/F"\]/u,
       );
     }
   }
@@ -428,16 +442,33 @@ test("clean package artifacts install and expose the bookie binary", async (t) =
     { cwd: installation, stdio: "ignore" },
   );
   const binary = resolve(installation, "node_modules/.bin/bookie");
-  const result = spawnSync(binary, ["validate", "--vault", fixture], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH },
-  });
+  if (windows)
+    assert.ok(readFileSync(binary + ".cmd", "utf8").includes("cli.js"));
+  const result = spawnSync(
+    windows ? process.execPath : binary,
+    [
+      ...(windows
+        ? [resolve(installation, "node_modules/@bookie/cli/dist/cli.js")]
+        : []),
+      "validate",
+      "--vault",
+      fixture,
+    ],
+    {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    },
+  );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "Vault is valid.\n");
 });
 
 function isRunning(pid) {
   try {
+    if (windows) {
+      process.kill(pid, 0);
+      return true;
+    }
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     return !["Z", "X"].includes(
       stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0],
@@ -469,7 +500,7 @@ async function parserFixture(t) {
     marker,
     env: {
       PATH: process.env.PATH,
-      NODE_OPTIONS: `--import=${join(cliPackage, "test/fixtures/parser-control.mjs")}`,
+      NODE_OPTIONS: preload,
       BOOKIE_TEST_CORE: corePackage,
       BOOKIE_TEST_MARKER: marker,
     },
@@ -503,7 +534,7 @@ test("synchronous parser stalls terminate under deadline, SIGINT and SIGTERM wit
             ...commandArgs(command, vault),
             ...(stop === "deadline" ? ["--timeout-ms", "3000"] : []),
           ],
-          { detached: true, stdio: ["ignore", "pipe", "pipe"], env },
+          { detached: !windows, windowsHide: true, stdio: channels, env },
         );
         let stdout = "";
         let stderr = "";
@@ -541,7 +572,7 @@ test("synchronous parser stalls terminate under deadline, SIGINT and SIGTERM wit
             Object.values(owned).every(isRunning),
             "current parser and both descendants acknowledged startup",
           );
-          if (stop !== "deadline") child.kill(stop);
+          if (stop !== "deadline") interrupt(child, stop);
           const result = await Promise.race([
             closed,
             new Promise((resolve) => {
@@ -568,7 +599,7 @@ test("synchronous parser stalls terminate under deadline, SIGINT and SIGTERM wit
         } finally {
           clearTimeout(watchdog);
           for (const group of new Set(
-            [owned?.parser, child.pid].filter(Boolean),
+            windows ? [] : [owned?.parser, child.pid].filter(Boolean),
           )) {
             try {
               process.kill(-group, "SIGKILL");
@@ -701,7 +732,7 @@ test("malformed worker replies fail before any command output", async (t) => {
     const envelope = (result) => ({ kind: "result", command, result });
     const env = {
       PATH: process.env.PATH,
-      NODE_OPTIONS: `--import=${join(cliPackage, "test/fixtures/parser-control.mjs")}`,
+      NODE_OPTIONS: preload,
       BOOKIE_TEST_CORE: corePackage,
       BOOKIE_TEST_FAULT: "protocol",
     };
@@ -741,7 +772,7 @@ test("malformed worker replies fail before any command output", async (t) => {
 
 test(
   "late close cannot revise terminal teardown failure",
-  { skip: process.platform !== "linux" },
+  { skip: !windows && process.platform !== "linux" },
   async (t) => {
     const { vault } = await temporaryVault(t);
     const cpModule = createRequire(import.meta.url)("node:child_process");
@@ -860,8 +891,12 @@ test("SIGINT cancellation is static and writes no output", async (t) => {
     process.execPath,
     [cli, "validate", "--vault", vault, "--format", "json"],
     {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH },
+      stdio: channels,
+      windowsHide: true,
+      env: {
+        PATH: process.env.PATH,
+        ...(windows ? { NODE_OPTIONS: signalHook } : {}),
+      },
     },
   );
   let stdout = "";
@@ -873,7 +908,7 @@ test("SIGINT cancellation is static and writes no output", async (t) => {
     stderr += chunk;
   });
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
-  child.kill("SIGINT");
+  interrupt(child, "SIGINT");
   const exitCode = await new Promise((resolvePromise) =>
     child.once("exit", resolvePromise),
   );
@@ -885,3 +920,25 @@ test("SIGINT cancellation is static and writes no output", async (t) => {
     [],
   );
 });
+
+test(
+  "Windows withholds a valid result if it loses tree cleanup confirmation",
+  { skip: !windows },
+  () => {
+    const result = run(["validate", "--vault", fixture, "--format", "json"], {
+      env: {
+        PATH: process.env.PATH,
+        NODE_OPTIONS: preload,
+        BOOKIE_TEST_CORE: corePackage,
+        BOOKIE_TEST_FAULT: "tree-unconfirmed",
+      },
+      timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      "CLI-OPERATION: Operation could not complete safely.\n",
+    );
+  },
+);

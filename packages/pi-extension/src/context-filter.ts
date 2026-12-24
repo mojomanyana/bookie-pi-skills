@@ -3,7 +3,11 @@ import {
   isStaticBookieErrorMessage,
   REMEMBER_SCHEMA_ERROR,
 } from "./output-guard.js";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  SessionBeforeCompactEvent,
+  SessionBeforeTreeEvent,
+} from "@earendil-works/pi-coding-agent";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /** Opaque restored handles are hints only; all current authority and active-branch checks still apply. */
@@ -82,7 +86,11 @@ function publicFailure(message: {
   )
     return REMEMBER_SCHEMA_ERROR;
 }
-type Entry = { hash: string; assertCurrent: () => Promise<void> };
+type Entry = {
+  hash: string;
+  assertCurrent: () => Promise<void>;
+  inspect?: () => Promise<boolean>;
+};
 // Only an immediate save's fixed locator fields can use the separate
 // reference window. No content, delivery details or evidence selections.
 function saveLocator(content: unknown): boolean {
@@ -149,7 +157,89 @@ function saveLocator(content: unknown): boolean {
     return false;
   }
 }
-/** Filters only Bookie-owned tool results; quotations in other messages are outside this boundary. */
+type Preparation = SessionBeforeCompactEvent["preparation"];
+type Message = Preparation["messagesToSummarize"][number];
+type Result = Extract<Message, { role: "toolResult" }>;
+
+// The receipt validates content only. Do not forward parallel payloads or nested calls.
+function view(result: Result, text?: string): Result {
+  const { role, toolName, toolCallId, isError, timestamp, usage, durationMs } =
+    result;
+  return {
+    role,
+    toolName,
+    toolCallId,
+    isError,
+    timestamp,
+    ...(usage ? { usage } : {}),
+    ...(durationMs === undefined ? {} : { durationMs }),
+    content: text === undefined ? result.content : [{ type: "text", text }],
+  };
+}
+
+// Check the parent message as well as the call id. Providers can reuse ids.
+// Summary requests never receive a live grant.
+function withoutPrivateCalls(
+  m: Message,
+  visible?: (id: string, name: string) => boolean,
+): Message {
+  if (m.role === "toolResult" && m.toolName.startsWith("bookie_"))
+    return view(
+      m,
+      publicFailure(m) ??
+        (m.isError
+          ? "[Bookie call failed.]"
+          : "[Bookie result omitted. Check the source again before use.]"),
+    );
+  if (
+    m.role !== "assistant" ||
+    !Array.isArray(m.content) ||
+    !m.content.some(
+      (b) =>
+        b.type === "toolCall" &&
+        b.name.startsWith("bookie_") &&
+        !visible?.(b.id, b.name),
+    )
+  )
+    return m;
+  return {
+    ...m,
+    content: m.content.map((b) =>
+      b.type === "toolCall" &&
+      b.name.startsWith("bookie_") &&
+      !visible?.(b.id, b.name)
+        ? { type: b.type, id: b.id, name: b.name, arguments: {} }
+        : b,
+    ),
+  };
+}
+export function filterSummary(
+  p: Preparation | SessionBeforeTreeEvent["preparation"],
+) {
+  // Pi keeps the same collection for the tree summarizer. Replace slots in
+  // this temporary list, never the entries shared with the session manager.
+  if ("entriesToSummarize" in p) {
+    if (!p.userWantsSummary) return;
+    for (const [i, entry] of p.entriesToSummarize.entries()) {
+      if (entry.type !== "message") continue;
+      const message = withoutPrivateCalls(entry.message);
+      if (message !== entry.message)
+        p.entriesToSummarize[i] = { ...entry, message };
+    }
+    return;
+  }
+  for (const part of ["messagesToSummarize", "turnPrefixMessages"] as const) {
+    const current = p[part];
+    let copy: Message[] | undefined;
+    for (const [i, original] of current.entries()) {
+      const next = withoutPrivateCalls(original);
+      if (next !== original) (copy ??= current.slice())[i] = next;
+    }
+    if (copy) p[part] = copy;
+  }
+}
+
+/** Filters only Bookie-owned tool calls and results; quotations in other messages are outside this boundary. */
 export function createBookieContextFilter(pi: ExtensionAPI) {
   const live = new Map<string, Entry>();
   const locators = new Map<string, Entry>();
@@ -174,9 +264,12 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
   pi.on("session_tree", reset);
   pi.on("context", async (event) => {
     const selectedEpoch = epoch;
-    const messages = [];
+    const messages: Message[] = [];
+    let parent: Message | undefined;
     const checked: {
+      parent: Message | undefined;
       callId: string;
+      name: string;
       entry: { hash: string; assertCurrent: () => Promise<void> };
     }[] = [];
     const retire = (
@@ -188,7 +281,10 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       if (locators.get(callId) === entry) locators.delete(callId);
     };
     let invalidated = false;
+    let expiredSource = false;
     for (const message of event.messages) {
+      if (message.role === "assistant") parent = message;
+      else if (message.role !== "toolResult") parent = undefined;
       if (
         message.role !== "toolResult" ||
         !message.toolName.startsWith("bookie_")
@@ -200,12 +296,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       // It must remain intelligible after reset/revocation without restoring data.
       const failure = publicFailure(message);
       if (failure) {
-        const { details: _details, ...rest } = message;
-        void _details;
-        messages.push({
-          ...rest,
-          content: [{ type: "text" as const, text: failure }],
-        });
+        messages.push(view(message, failure));
         continue;
       }
       const entry =
@@ -221,35 +312,38 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         digest(message.content) === entry.hash
       ) {
         try {
-          await entry.assertCurrent();
-          valid = true;
-          checked.push({ callId: message.toolCallId, entry });
+          // A timeline can prove its file changed under the same valid
+          // authority. Retire only that observation, then recheck the rest.
+          // A permission failure always throws and scrubs the entire group.
+          if (entry.inspect && !(await entry.inspect())) {
+            retire(message.toolCallId, entry);
+            expiredSource = true;
+          } else {
+            if (!entry.inspect) await entry.assertCurrent();
+            valid = true;
+            checked.push({
+              parent,
+              callId: message.toolCallId,
+              name: message.toolName,
+              entry,
+            });
+          }
         } catch {
           retire(message.toolCallId, entry);
           invalidated = true;
         }
       }
-      if (valid) {
-        const { details: _details, ...rest } = message;
-        void _details;
-        messages.push(rest);
-        continue;
-      }
-      const { details: _details, ...rest } = message;
-      void _details;
-      messages.push({
-        ...rest,
-        content: [
-          {
-            type: "text" as const,
-            text: referenceNotice(message.content),
-          },
-        ],
-      });
+      messages.push(
+        view(message, valid ? undefined : referenceNotice(message.content)),
+      );
     }
     // A sole successful validation has no later successful read to recheck against.
     // Multiple results retain the aggregate replay; any failure or epoch change still scrubs all bodies.
-    if (!invalidated && epoch === selectedEpoch && checked.length > 1) {
+    if (
+      !invalidated &&
+      epoch === selectedEpoch &&
+      (expiredSource || checked.length > 1)
+    ) {
       for (const { callId, entry } of checked) {
         try {
           await entry.assertCurrent();
@@ -260,27 +354,29 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         }
       }
     }
-    if (
+    const revoked =
       invalidated ||
       epoch !== selectedEpoch ||
-      checked.some(({ callId, entry }) => lookup(callId) !== entry)
-    ) {
-      return {
-        messages: messages.map((message) => {
-          if (
-            message.role !== "toolResult" ||
-            !message.toolName.startsWith("bookie_") ||
-            publicFailure(message)
-          )
-            return message;
-          return {
-            ...message,
-            content: [
-              { type: "text" as const, text: referenceNotice(message.content) },
-            ],
-          };
-        }),
-      };
+      checked.some(({ callId, entry }) => lookup(callId) !== entry);
+    // An assistant's arguments may contain the full note even when the
+    // corresponding result is only a locator. Use the same live checks for both.
+    for (const [i, message] of messages.entries()) {
+      if (message.role === "assistant")
+        messages[i] = withoutPrivateCalls(
+          message,
+          (id, name) =>
+            !revoked &&
+            checked.some(
+              (c) => c.parent === message && c.callId === id && c.name === name,
+            ),
+        );
+      else if (
+        revoked &&
+        message.role === "toolResult" &&
+        message.toolName.startsWith("bookie_") &&
+        !publicFailure(message)
+      )
+        messages[i] = view(message, referenceNotice(message.content));
     }
     return { messages };
   });
@@ -290,10 +386,15 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       result: { content: unknown },
       assertCurrent: () => Promise<void>,
       kind: "save" | "body" = "body",
+      inspect?: () => Promise<boolean>,
     ) {
       live.delete(callId);
       locators.delete(callId);
-      const entry = { hash: digest(result.content), assertCurrent };
+      const entry = {
+        hash: digest(result.content),
+        assertCurrent,
+        ...(inspect ? { inspect } : {}),
+      };
       if (kind === "save" && saveLocator(result.content)) {
         locators.set(callId, entry);
         if (locators.size > 8) {

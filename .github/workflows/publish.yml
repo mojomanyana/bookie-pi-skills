@@ -20,5 +20,5 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - run: npm ci
       - run: npm run check
-      - run: npm publish ./packages/core --provenance --access public
-      - run: npm publish ./packages/pi-extension --provenance --access public
+      - run: npm publish ./packages/core --provenance --access public --tag "${{ contains(github.ref_name, '-v4.') && 'principal-v4' || 'latest' }}"
+      - run: npm publish ./packages/pi-extension --provenance --access public --tag "${{ contains(github.ref_name, '-v4.') && 'principal-v4' || 'latest' }}"

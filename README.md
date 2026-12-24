@@ -24,6 +24,8 @@ Automatic memory belongs to the exact folder, so after a move or rename Bookie s
 
 ## Current status
 
+The private BK-066 evaluation adds a shortcut for a repeated work or finding ID. After a complete empty managed lookup, an authorized Director can point to the owning step. The first search still runs. An unchanged repeat in the same request can return an explicit owner reference. Choose `mode=search` for a fresh word search or `mode=exact` for literal text. Without Director, ordinary searches continue. See [SPEC-003](docs/specs/003-pi-extension.md#bk-066--managed-lookup-of-work-and-finding-identifiers) and [ADR-0029](docs/architecture/decisions/0029-managed-identifier-routing.md).
+
 | Area             | Available now                                                                                                                                                                          | Remaining work                                                                                                                         |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Canonical core   | Lossless Markdown/YAML, validation, conflict-safe mutation, Evidence capture, local search/inspect and exact-commit JSONL export.                                                      | Verified through BK-011.                                                                                                               |

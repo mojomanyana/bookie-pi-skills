@@ -12,7 +12,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter as pathDelimiter, dirname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import processTools, { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { deflateSync } from "node:zlib";
 
@@ -433,6 +434,14 @@ test("Git-base validation rejects case-variant abbreviated OID branch names", as
     assert.equal(result.valid, false, baseRef);
     assert.equal(result.complete, false, baseRef);
     assert.ok(diagnosticCodes(result).includes("GIT-BASE"), baseRef);
+    // Keep both tests independent on case-insensitive ref storage.
+    if (process.platform === "win32")
+      git(root, [
+        "branch",
+        "-m",
+        baseRef,
+        "variant-" + variants.indexOf(baseRef),
+      ]);
   }
 });
 
@@ -535,6 +544,40 @@ test("Git-base validation ignores alternate indexes and repository hooks", async
 
 test("Git-base validation rechecks index tracking at completion", async (t) => {
   const root = await copyGitVault(t);
+  if (process.platform === "win32") {
+    // Trigger the original index edit after the first real Git result.
+    // A shell wrapper cannot stand in for git.exe on this host.
+    const spawn = processTools.spawn;
+    let changed = false;
+    const hook = t.mock.method(processTools, "spawn", (bin, args, ...rest) => {
+      const proc = spawn(bin, args, ...rest);
+      if (
+        bin === "git" &&
+        args.includes("ls-files") &&
+        args.includes("--debug") &&
+        !changed
+      ) {
+        proc.prependOnceListener("close", (code) => {
+          assert.equal(code, 0);
+          git(root, ["rm", "--cached", "-q", "index.md"]);
+          changed = true;
+        });
+      }
+      return proc;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await validateVault(root, { baseRef: "HEAD" });
+      assert.equal(changed, true);
+      assert.equal(result.valid, false);
+      assert.equal(result.complete, false);
+      assert.ok(diagnosticCodes(result).includes("GIT-BASE"));
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+    }
+    return;
+  }
   const wrapperDirectory = join(dirname(root), "git-wrapper");
   await mkdir(wrapperDirectory);
   const wrapper = join(wrapperDirectory, "git");

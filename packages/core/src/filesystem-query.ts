@@ -1,20 +1,15 @@
+import { sourceFor, signalsFor, validationLimits } from "./query-source.js";
+import { createPathTracker, verifyTrackedPaths } from "./vault-filesystem.js";
 import { positiveLimit } from "./bounded-limit.js";
 import { Buffer } from "node:buffer";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  DEFAULT_MAX_CONCEPT_BYTES,
-  DEFAULT_MAX_YAML_DEPTH,
-} from "./concept-loader.js";
-import {
-  computeConceptSourceHash,
-  hasLoneSurrogate,
-} from "./concept-mutation-model.js";
+import { DEFAULT_MAX_CONCEPT_BYTES } from "./concept-loader.js";
+import { hasLoneSurrogate } from "./concept-mutation-model.js";
 import type {
   FilesystemConceptSignals,
   FilesystemConceptSource,
-  FilesystemQueryOptions,
   FilesystemSearchFilters,
   FilesystemSearchHit,
   FilesystemRecallHit,
@@ -38,13 +33,6 @@ import { throwIfAborted } from "./vault-cancellation.js";
 import { compareText, createDiagnostic } from "./vault-diagnostics.js";
 import type { VaultDiagnostic } from "./vault-diagnostics.js";
 import type { PathTracker, ValidationLimits } from "./vault-model.js";
-import {
-  DEFAULT_MAX_MANIFEST_BYTES,
-  DEFAULT_MAX_TOTAL_CONCEPT_BYTES,
-  DEFAULT_MAX_VAULT_CONCEPTS,
-  DEFAULT_MAX_VAULT_DIAGNOSTICS,
-  DEFAULT_MAX_VAULT_ENTRIES,
-} from "./vault-limits.js";
 import {
   scanVaultForQuery,
   type ScannedQueryConcept,
@@ -87,48 +75,6 @@ interface PendingHit {
   readonly titleTruncated: boolean;
   readonly excerpt: string;
   readonly excerptTruncated: boolean;
-}
-
-function validationLimits(options: FilesystemQueryOptions): ValidationLimits {
-  return {
-    maxManifestBytes: positiveLimit(
-      "maxManifestBytes",
-      options.maxManifestBytes,
-      DEFAULT_MAX_MANIFEST_BYTES,
-    ),
-    maxConceptBytes: positiveLimit(
-      "maxConceptBytes",
-      options.maxConceptBytes,
-      DEFAULT_MAX_CONCEPT_BYTES,
-    ),
-    maxYamlDepth: positiveLimit(
-      "maxYamlDepth",
-      options.maxYamlDepth,
-      DEFAULT_MAX_YAML_DEPTH,
-    ),
-    maxEntries: positiveLimit(
-      "maxEntries",
-      options.maxEntries,
-      DEFAULT_MAX_VAULT_ENTRIES,
-    ),
-    maxConcepts: positiveLimit(
-      "maxConcepts",
-      options.maxConcepts,
-      DEFAULT_MAX_VAULT_CONCEPTS,
-    ),
-    maxTotalConceptBytes: positiveLimit(
-      "maxTotalConceptBytes",
-      options.maxTotalConceptBytes,
-      DEFAULT_MAX_TOTAL_CONCEPT_BYTES,
-    ),
-    // Query classifies resource paths from descriptors but never reads bytes.
-    maxTotalResourceBytes: 1,
-    maxDiagnostics: positiveLimit(
-      "maxDiagnostics",
-      options.maxDiagnostics,
-      DEFAULT_MAX_VAULT_DIAGNOSTICS,
-    ),
-  };
 }
 
 function queryLimits(options: SearchVaultOptions): QueryLimits {
@@ -300,32 +246,6 @@ function matchesFilters(
       concept.sensitivity === filters.sensitivity) &&
     (filters.tag === undefined || concept.tags.includes(filters.tag))
   );
-}
-
-function sourceFor(concept: ScannedQueryConcept): FilesystemConceptSource {
-  return Object.freeze({
-    path: concept.sourcePath,
-    state: "working-tree",
-    commit: null,
-    sourceHash: computeConceptSourceHash(concept.sourceBytes),
-  });
-}
-
-function signalsFor(concept: ScannedQueryConcept): FilesystemConceptSignals {
-  return {
-    type: concept.type,
-    uid: concept.uid,
-    project: concept.project,
-    status: concept.status,
-    state: concept.state,
-    sensitivity: Object.freeze({
-      value: concept.sensitivity,
-      classification: concept.sensitivityClassification,
-    }),
-    verification: concept.verification,
-    staleAfter: concept.staleAfter,
-    untrusted: true,
-  };
 }
 
 function rootLabel(root: string | URL): string {
@@ -572,6 +492,12 @@ function recallTimestamp(concept: ScannedQueryConcept): {
   };
 }
 
+// Keep only the tracker's original file identities. Do not close over the
+// query, result list, grant, or parsed records from the caller.
+function emptySourceProbe(tracker: PathTracker) {
+  return (signal?: AbortSignal) => verifyTrackedPaths(tracker, signal);
+}
+
 /** Bounded lexical recall. It does not change searchVault or perform semantic retrieval. */
 export async function recallVault(
   root: string | URL,
@@ -614,7 +540,12 @@ export async function recallVault(
   ) =>
     (left.time === right.time ? 0 : left.time > right.time ? -1 : 1) ||
     compareText(left.hit.source.path, right.hit.source.path);
+  const tracker =
+    request.mode === "terms" && typeof options.onEmptySource === "function"
+      ? createPathTracker()
+      : undefined;
   const scan = await scanVaultForQuery({
+    ...(tracker ? { tracker } : {}),
     rootPath: root,
     limits: limits.validation,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -682,6 +613,15 @@ export async function recallVault(
         });
       })
     : [];
+  if (
+    tracker &&
+    scan.complete &&
+    scan.safeToReturn &&
+    !scan.rejectedConcepts &&
+    !matchedCount
+  ) {
+    options.onEmptySource?.(emptySourceProbe(tracker));
+  }
   return {
     mode: "filesystem",
     root: scan.root,

@@ -12,4 +12,6 @@ BK-029's explicitly authorized additive deadline refinement (2026-10-28): option
 
 The parent supervises read-only parsing off its event loop. Deadline/startup/crash failures return static `CLI-OPERATION` exit 1; SIGINT/SIGTERM return static `CLI-CANCELLED` exit 1. Failed operations publish no partial output. Owned worker/Git descendants must terminate before output, with a separate one-second teardown allowance; uncertainty is operation failure, not false success. Terminal failure releases parent references so the CLI can exit; it does not certify that surviving descendants stopped, which requires external operator/supervisor recovery. Command-tagged replies are decoded before formatting, and malformed worker results produce static operation failure with no stdout.
 
+On Windows the command keeps its own helper alive until cleanup so the parent can confirm the process tree has stopped. A lost confirmation withholds the result even if parsing succeeded.
+
 The CLI never searches upward for a vault. Release 0.1 intentionally provides no initialization, canonical mutation, Evidence capture, or file-export command. Those filesystem-writing surfaces remain deferred by ADR-0008.

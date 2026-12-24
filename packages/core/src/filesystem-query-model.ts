@@ -29,6 +29,10 @@ export type RecallVaultRequest =
     };
 
 export interface RecallVaultOptions extends SearchVaultOptions {
+  /** Optional local consumer. The callback receives only a consistency probe. */
+  readonly onEmptySource?: (
+    current: (signal?: AbortSignal) => Promise<boolean>,
+  ) => void;
   /** Host-owned visibility predicate, applied before counting or top-K selection. */
   readonly include?: (
     record: FilesystemConceptSignals & {

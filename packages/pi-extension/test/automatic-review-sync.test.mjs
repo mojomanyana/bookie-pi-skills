@@ -239,3 +239,62 @@ test("malformed ecosystem.json fails closed without throwing and mid-sync opt-ou
   );
   assert.equal(typeof manual, "function");
 });
+
+test("an active save is allowed to finish without starting a second sync", async (t) => {
+  const { wait, finish, attempts } = holdRegistration(t);
+  let returned = false;
+  const result = wait().then((v) => {
+    returned = true;
+    return v;
+  });
+  t.mock.timers.tick(4200);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(returned, false);
+  finish();
+  assert.equal(await result, true);
+  assert.equal(attempts(), 1);
+});
+
+test("timeout or cancellation of a pending save stops this handoff", async (t) => {
+  const { wait, finish, attempts } = holdRegistration(t);
+  const controller = new AbortController();
+  const stopped = wait(controller.signal);
+  controller.abort();
+  t.mock.timers.tick(10000);
+  await assert.rejects(stopped);
+  const pending = wait();
+  t.mock.timers.tick(10000);
+  await assert.rejects(pending);
+  finish();
+  assert.equal(await wait(), true);
+  assert.equal(attempts(), 1);
+});
+
+function holdRegistration(t) {
+  const callbacks = new Map();
+  const on = (k, fn) => callbacks.set(k, fn);
+  const ctx = {
+    cwd: process.cwd(),
+    sessionManager: { getSessionId: () => "test" },
+  };
+  const { promise, resolve } = Promise.withResolvers();
+  let n = 0;
+  const bridge = registerProducerBridge(
+    { on, events: { on } },
+    {
+      setReferenceSync() {},
+      referenceGrant() {
+        n++;
+        return promise;
+      },
+    },
+  );
+  callbacks.get("session_start")({}, ctx);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  callbacks.get("pi-daddy:operation-artifact-ready:v1")({ version: 1 });
+  return {
+    wait: (signal) => bridge.waitForPendingSync(ctx, signal),
+    finish: resolve,
+    attempts: () => n,
+  };
+}

@@ -12,7 +12,12 @@ import type {
   PrepareCheckpointFailureReason,
 } from "pi-bookie-core";
 import type { createBookieContextFilter } from "./context-filter.js";
-import { managedRecall, RECALL_INPUT_ERROR } from "./managed-recall.js";
+import { ownerHint, type Witness, type VerifySource } from "./lookup-owner.js";
+import {
+  managedRecall,
+  managedTimeline,
+  RECALL_INPUT_ERROR,
+} from "./managed-recall.js";
 import { resolve } from "node:path";
 import {
   ProjectMemoryUnavailable,
@@ -20,6 +25,7 @@ import {
 } from "./memory-readiness.js";
 import type {
   AgentToolResult,
+  ExtensionAPI,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
@@ -55,7 +61,9 @@ export function guardBookieTool<P extends TSchema, D, S>(
     complete: boolean,
   ) => AgentToolResult<D>,
   contextFilter?: ReturnType<typeof createBookieContextFilter>,
+  pi?: Pick<ExtensionAPI, "events">,
 ): ToolDefinition<P, D, S> {
+  const receipts = new WeakMap<object, Witness>();
   return {
     ...tool,
     async execute(callId, params, signal, _onUpdate, ctx) {
@@ -89,13 +97,86 @@ export function guardBookieTool<P extends TSchema, D, S>(
           suppliedVault !== undefined && recall,
         );
         entered = true;
+        if (tool.name === "bookie_search" && object(values)) {
+          if (values.mode === "timeline") {
+            const { result, check, inspect } = await managedTimeline(
+              ticket,
+              values,
+              signal,
+            );
+            await check();
+            signal?.throwIfAborted();
+            const output = format(
+              "bookie_search",
+              result,
+              "filesystem",
+              result.complete,
+            );
+            contextFilter?.remember(callId, output, check, "body", inspect);
+            return output;
+          }
+          if (values.effectiveAt !== undefined || values.knownAt !== undefined)
+            throw Error(RECALL_INPUT_ERROR);
+        }
         const managedSearch =
           tool.name === "bookie_search" &&
           ticket.managedWorkspace &&
           object(values) &&
           values.mode !== "exact";
+        let source: VerifySource | undefined;
+        let owner: Awaited<ReturnType<typeof ownerHint>>;
+        if (managedSearch && !suppliedVault) {
+          signal?.throwIfAborted();
+          owner = await ownerHint(
+            pi,
+            ctx,
+            ticket,
+            values,
+            "before",
+            receipts,
+            signal,
+          );
+          if (owner) {
+            const routed = {
+              mode: "filesystem",
+              queryMode: "owner",
+              complete: false,
+              scanComplete: false,
+              status: "routed",
+              nextStep: owner.nextStep,
+            };
+            const verify = ticket.assertCurrent;
+            const valid = owner.current;
+            const check = async () => {
+              await valid();
+              await verify();
+            };
+            await check();
+            signal?.throwIfAborted();
+            const formatted = format(
+              "bookie_search",
+              routed,
+              "filesystem",
+              false,
+            );
+            contextFilter?.remember(callId, formatted, check);
+            owner.accept();
+            return formatted;
+          }
+        }
         const raw = managedSearch
-          ? await managedRecall(ticket, values, signal)
+          ? await managedRecall(
+              ticket,
+              values,
+              signal,
+              !suppliedVault &&
+                typeof values.query === "string" &&
+                /^(?:w-[a-f0-9]{32}|f-[a-f0-9]{24})$/u.test(values.query)
+                ? (check) => {
+                    source = check;
+                  }
+                : undefined,
+            )
           : payloads.get(
               await tool.execute(callId, input, signal, undefined, ctx),
             );
@@ -270,14 +351,48 @@ export function guardBookieTool<P extends TSchema, D, S>(
             detailsWithheld: true,
           };
         } else throw Error(DISCLOSURE_WITHHELD);
-        await ticket.assertCurrent();
+        if (
+          managedSearch &&
+          !suppliedVault &&
+          filtered.queryMode === "terms" &&
+          filtered.complete === true &&
+          filtered.outputTruncated === false &&
+          filtered.scanComplete === true &&
+          filtered.resultsTruncated === false &&
+          filtered.matchedCount === 0 &&
+          Array.isArray(filtered.results) &&
+          !filtered.results.length
+        ) {
+          owner = await ownerHint(
+            pi,
+            ctx,
+            ticket,
+            values,
+            "empty",
+            receipts,
+            signal,
+            source,
+          );
+          if (owner) filtered.nextStep = owner.nextStep;
+        }
+        const verify = ticket.assertCurrent;
+        const valid = owner?.current;
+        const check = valid
+          ? async () => {
+              await valid();
+              await verify();
+            }
+          : verify;
+        await check();
+        if (owner) signal?.throwIfAborted();
         const formatted = format(
           tool.name as BookieToolName,
           filtered,
           "filesystem",
           filtered.complete !== false,
         );
-        contextFilter?.remember(callId, formatted, ticket.assertCurrent);
+        contextFilter?.remember(callId, formatted, check);
+        owner?.accept();
         return formatted;
       } catch (error) {
         // Neither arbitrary underlying errors nor result.details can escape this boundary.

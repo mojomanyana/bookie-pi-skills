@@ -568,3 +568,19 @@ Implement thinly in this order: load one concept, validate one concept, validate
 Verified locally for private preview 96. [Checks and scope](../planning/evidence/BK-060-064.md).
 
 Under ADR-0024, private Git calls must work when the checkpoint reference lock exceeds 260 characters on Windows. Use Git's null configuration path, disable hooks and allow long paths within each child invocation. Leave Git configuration files, the current project, approvals and repository format unchanged. A failed operation leaves its original pending checkpoint available for recovery.
+
+## BK-066 · Freshness for repeated implicit managed misses
+
+For the private SPEC-003 experiment under ADR-0029, permit a host-only callback after a complete empty term scan. The callback supplies an opaque, in-memory recheck of the existing safe path tracker. Include path identity, directory changes, regular file identity and canonical paths already validated in that scan. Never return tracked paths, a new authority or a serialized receipt. A stale, unavailable or cancelled witness cannot support a shortcut. The normal lexical result shape, CLI and vault format stay unchanged. No option is required for ordinary callers.
+
+## BK-067 · Time-aware Activity recall
+
+Under [ADR-0030](../architecture/decisions/0030-time-aware-recall.md), add a host-only, bounded, read-only Activity query over existing canonical records. Accept one Activity UID, an effective time, a recorded cutoff and independent current visibility and freshness checks. Use UTC seconds or milliseconds. The two cutoffs are independent. Default each to the current clock. A correction requires an explicit UID. Required Activity links must pin the target UID and `target_source_hash`. A shared `alternative_group` on depends_on links denotes alternatives. Context edges never substitute for required inputs. The live selector must verify the current project. Distinguish current visible, disputed and stale results. Denied, missing and unsafe evidence all give the same empty unavailable response. Metadata names the observed working tree version and its trust limits. No CLI mutation or new disk state.
+
+Resolve a correction chain once per query after validating all eligible branches and required inputs. The 64-record limit includes the starting record. Referencing a validated chain twice must not spend another chain traversal. Discard derived results at the end of each lookup. The next request checks its own access, dates and source versions.
+
+## BK-068 · Native completion of private read helpers
+
+Private Windows and Ubuntu verification under the existing BK-029 contract. Keep the Windows worker connected after it posts a response until its owning parent has completed tree cleanup or the channel disconnects. Invoke the operating system utility directly for only the live child this command started. Do not ask Windows to target a process ID already known to be closed. Require the original confirmation and one-second teardown deadline before any successful output. Treat an unknown result as failure. No persistent process, new permission, caller-controlled command or shell.
+
+For a committed export on Windows, Git may refuse to enter a deep vault even with long file support. A reader may enter a shorter part of the same real directory chain and select only the exact committed subtree. It must validate every shortened segment, reject ambiguous identities, mounts, links, intervening Git boundaries, case aliases and invalid names, and confirm the directory chain again before returning any records. Withhold the export when it cannot prove the original scope. This permission covers read-only commit export. It does not grant broader worktree access or change writes, grants or the user's Git configuration.

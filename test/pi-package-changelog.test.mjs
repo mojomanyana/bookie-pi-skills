@@ -7,7 +7,7 @@ import test from "node:test";
 
 const root = resolve(import.meta.dirname, "..");
 
-test("the public Pi archive includes readable release notes for its version", async (t) => {
+test("the Pi archive includes its source, checkpoint helper and matching release notes", async (t) => {
   const output = await mkdtemp(join(tmpdir(), "bookie-pi-changelog-"));
   t.after(() => rm(output, { recursive: true, force: true }));
   // Root check has already built the workspaces. Avoid nesting another build here.
@@ -28,6 +28,12 @@ test("the public Pi archive includes readable release notes for its version", as
   );
   assert.equal(packed.length, 1);
   assert.ok(packed[0].files.some(({ path }) => path === "CHANGELOG.md"));
+  const paths = packed[0].files.map(({ path }) => path);
+  assert.ok(paths.includes("src/index.ts"));
+  assert.deepEqual(paths.filter((path) => path.startsWith("dist/")).sort(), [
+    "dist/checkpoint-metadata.d.ts",
+    "dist/checkpoint-metadata.js",
+  ]);
   const archive = join(output, packed[0].filename);
   const entry = (name) =>
     execFileSync("tar", ["-xOf", archive, "package/" + name], {

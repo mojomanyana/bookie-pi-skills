@@ -114,7 +114,7 @@ Write and immediate/staged checkpoint requests open with `O_RDONLY | O_NOFOLLOW 
 
 ## Host runtime packaging
 
-Both root-Git and local-subpackage manifests select the TypeScript `src/index.ts` entry so Pi's real loader maps host imports before executing them. Compiled extension ESM is retained for development/types, not selected as a Pi entry: native ESM can bypass mapping through physical development dependencies. Pi packages are `*` peers, never production dependencies; the supported development API stays 0.85.1. Git prepare builds the host-independent core and schemas without installing a private Pi runtime. Real-loader tests use a separate physical host, hold its target queue after synchronized approval, verify no publication, release and verify create/checkpoint completion or stale-amend conflict. BK-026 is Done with PR #30 merge/CI evidence, not a specification completion claim; the development/typecheck baseline remains Pi 0.85.1. BK-030 additionally passes seven model-free real-loader cases against an existing Pi 1.4.0 installation, covering both package entries and create/amend/checkpoint queue behavior; live interactive/provider acceptance is not established by those cases.
+Both root-Git and local-subpackage manifests select the TypeScript `src/index.ts` entry so Pi's real loader maps host imports before executing them. Compiled extension code stays in the local build for development and tests. The npm archive keeps only `dist/checkpoint-metadata.js` and its declaration beside the Pi sources and skills. A compiled Pi entry can bypass host mapping through physical development dependencies. Pi packages are `*` peers, never production dependencies; the supported development API stays 0.85.1. Git prepare builds the host-independent core and schemas without installing a private Pi runtime. Real-loader tests use a separate physical host, hold its target queue after synchronized approval, verify no publication, release and verify create/checkpoint completion or stale-amend conflict. BK-026 is Done with PR #30 merge/CI evidence, not a specification completion claim; the development/typecheck baseline remains Pi 0.85.1. BK-030 additionally passes seven model-free real-loader cases against an existing Pi 1.4.0 installation, covering both package entries and create/amend/checkpoint queue behavior; live interactive/provider acceptance is not established by those cases.
 
 ## Acceptance criteria
 
@@ -340,3 +340,31 @@ Verified locally in the private build. See [BK-065 evidence](../planning/evidenc
 Keep the BK-057 limit of eight live body results. Allow a separate bounded group of at most eight small direct save locators under the same disclosure guards. A locator has only the immediate save status, the exact path to the new note and its matching Director state, version and opaque ID. Retain only its content digest and existing revalidation function in memory. Exclude evidence, text, delivery metadata, staged writes, selection requests and large responses. A locator cannot authorize a read or resolve a work item. On withdrawal or destination change, clear or suppress the same results as for a regular body. When an older locator leaves the group, return ordinary reference-only history. Keep the change within the local preview.
 
 An authorized interactive Director follow-up scope is an existing need for the result reader under ADR-0025. Declare that reader at grant acquisition so a worker settlement does not change the tool list mid-request. All actual reads still require current registry and destination authority. Respect deferred tools and private, headless, untrusted and worker contexts.
+
+## BK-066 · Managed lookup of work and finding identifiers
+
+Ready for private verification against [ADR-0029](../architecture/decisions/0029-managed-identifier-routing.md). Keep the first complete managed search. Allow an authorized owner to replace the empty-result suggestion with a typed step before output checks. A repeated implicit request for the same identifier may return a current owner reference with `queryMode=owner`, `scanComplete=false` and `complete=false`. Omit search matches and counts when no scan ran. Never substitute owner data for an explicit search. Require a single current offer bound to this workspace, grant, user request and destination. Limit the wait for an optional owner reply and its initial validation. If the owner is unavailable or late, continue with the authorized lexical lookup. Withhold stale or uncheckable output at context delivery. Leave manual vaults, canonical notes, literal searches, incomplete scans and the CLI unchanged.
+
+Only an empty lexical scan with a current core freshness witness may support skipping a repeat. Keep the witness inside Bookie with a weak key scoped to Director's active request, exact query and permission generation. If the source changed outside Pi, a control changed, or an older package lacks the witness, scan again. Never send a path tracker or its contents over the event bus. A prior lookup cannot justify reading after permission withdrawal.
+
+## BK-067 · Timeline in managed recall
+
+Offer `mode=timeline` on existing Bookie search. Require an exact Activity UID from a project lookup. Optional `effectiveAt` and `knownAt` are UTC. Leave existing modes and defaults unchanged. Reject mixed options, supplied vaults and unsupported cores. Do not relax project, class, revocation, host or model checks. Keep derived replies out of context when a tracked source or destination changes. A timeline never proves success or grants action authority.
+
+A clean source check can establish that an old timeline result has expired while its authority is still valid. Retire just that observation and revalidate every retained result before delivery. Revocation, any authority error, a changed epoch, or a failed final recheck still withholds all bodies. Ignore any restored text without a live receipt.
+
+## BK-069 · Current choices in v4
+
+A new managed note represents a decision through `openChoice`. A delivered resource may supply the existing dedicated choice line. Save the structured question with its own identity. A summary, transcript or old outcome cannot restore a pending decision. Preserve historical notes and reject a mismatched retry.
+
+Query the current project's tagged questions directly. Check authority before returning even an empty list. Continue to validate answers, corrections, limits and exact sources. A scoped work owner may obtain the question for a specific authorized revision. The durable work reference carries only the ID, stamp and decision flag. A question grants no permission.
+
+## BK-070 · Summary input in private v4
+
+Pi prepares summary input separately from ordinary model context. Before native manual, threshold or overflow compaction, reduce Bookie calls and results in both summary segments to their tool identities, safe status and bounded reference guidance. Preserve other tools, messages, the original entries and the cut point. A summary may outlive the current disclosure decision. Retrieving a body again requires a current lookup. If a required preparation cannot be filtered, cancel that summary. The existing checkpoint staging and confirmation rules still apply independently.
+
+This filter covers Bookie tools in the native summary input. It cannot identify a quotation in human or assistant prose, recall old summaries, control another extension that reads the underlying entries, or retract earlier disclosures.
+
+## BK-071 · Finish the pending reference before reading
+
+For a settled read-only result, a current owner may wait for its existing reference queue. Snapshot the queue once. Do not start capture, scan, authorize, replay a worker or follow later additions to the queue. A cancelled wait or a queue still pending at the deadline must stop this handoff before a fresh read. Preserve the independent current-source and authority checks. No registry entry alone proves a worker result.

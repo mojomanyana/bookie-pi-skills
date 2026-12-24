@@ -39,6 +39,13 @@ async function temporaryVault(t) {
   return vault;
 }
 
+function compactEvent(signal) {
+  return {
+    signal,
+    preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+  };
+}
+
 function registeredExtension() {
   const tools = [];
   const handlers = new Map();
@@ -1786,7 +1793,7 @@ test("staged checkpoint hook continues compaction on no UI or decline and writes
   const target = join(vault, request.path);
   assert.equal(
     await beforeCompact(
-      { signal: undefined },
+      compactEvent(undefined),
       context(repositoryRoot, { hasUI: false, mode: "print" }),
     ),
     undefined,
@@ -1796,7 +1803,7 @@ test("staged checkpoint hook continues compaction on no UI or decline and writes
   const notices = [];
   assert.equal(
     await beforeCompact(
-      { signal: undefined },
+      compactEvent(undefined),
       context(repositoryRoot, {
         mode: "tui",
         hasUI: true,
@@ -1823,7 +1830,7 @@ test("staged checkpoint hook continues compaction on no UI or decline and writes
     confirmationStarted = resolve;
   });
   const cancelledHook = beforeCompact(
-    { signal: controller.signal },
+    compactEvent(controller.signal),
     context(repositoryRoot, {
       mode: "tui",
       hasUI: true,
@@ -1857,7 +1864,7 @@ test("staged checkpoint hook continues compaction on no UI or decline and writes
   );
   assert.equal(
     await beforeCompact(
-      { signal: undefined },
+      compactEvent(undefined),
       context(repositoryRoot, {
         mode: "tui",
         hasUI: true,
@@ -1879,7 +1886,7 @@ test("staged checkpoint hook continues compaction on no UI or decline and writes
   await shutdown({}, context(repositoryRoot));
   assert.equal(
     await beforeCompact(
-      { signal: undefined },
+      compactEvent(undefined),
       context(repositoryRoot, {
         mode: "tui",
         hasUI: true,
@@ -2042,7 +2049,7 @@ test("staged checkpoint remains reserved through its approval dialog", async (t)
     releaseConfirmation = resolve;
   });
   const hook = extension.handlers.get("session_before_compact")[0](
-    { signal: undefined },
+    compactEvent(undefined),
     context(repositoryRoot, {
       mode: "tui",
       hasUI: true,
@@ -2166,7 +2173,7 @@ test("staged checkpoint rejects sensitivity changes while waiting in Pi's queue"
   await entered;
   const notices = [];
   const pendingHook = extension.handlers.get("session_before_compact")[0](
-    { signal: new AbortController().signal },
+    compactEvent(new AbortController().signal),
     context(repositoryRoot, {
       mode: "tui",
       hasUI: true,
@@ -2262,7 +2269,7 @@ test("checkpoint approval is bound to the resolved vault identity", async (t) =>
   await symlink(replacementVault, selectedVault, "dir");
   const notices = [];
   await extension.handlers.get("session_before_compact")[0](
-    { signal: new AbortController().signal },
+    compactEvent(new AbortController().signal),
     context(repositoryRoot, {
       mode: "tui",
       hasUI: true,
@@ -2538,4 +2545,119 @@ test("checkpoint feedback explains path and sensitivity failures without reveali
     context(repositoryRoot),
   );
   assert.equal(JSON.parse(textResult(result)).result.status, "created");
+});
+
+test("native summary preparation replaces only Bookie calls and results in both segments", async () => {
+  const before = registeredExtension().handlers.get(
+    "session_before_compact",
+  )[0];
+  const call = {
+    type: "toolCall",
+    id: "a",
+    name: "bookie_search",
+    arguments: { query: "private question" },
+  };
+  const other = {
+    type: "toolCall",
+    id: "b",
+    name: "read",
+    arguments: { path: "public.txt" },
+  };
+  const said = { type: "text", text: "Retain this separate decision." };
+  const reply = {
+    role: "toolResult",
+    toolCallId: "a",
+    toolName: call.name,
+    timestamp: 200,
+    isError: false,
+    content: [{ type: "text", text: "private body" }],
+    structuredContent: "private shadow",
+    details: { path: "private path" },
+    nestedCalls: [{ output: "private nested result" }],
+  };
+  const read = {
+    role: "toolResult",
+    toolCallId: "b",
+    toolName: "read",
+    content: [{ type: "text", text: "check failed" }],
+  };
+  const visible = { role: "user", content: "Keep going." };
+  const branch = [
+    visible,
+    { role: "assistant", content: [said, call, other] },
+    reply,
+    read,
+  ];
+  const copy = structuredClone(branch);
+  const [tree] = registeredExtension().handlers.get("session_before_tree");
+  const original = branch.map((message, id) => ({
+    type: "message",
+    id,
+    message,
+  }));
+  const entries = original.slice();
+  const navigate = (entriesToSummarize, userWantsSummary) =>
+    tree({ preparation: { entriesToSummarize, userWantsSummary } });
+  assert.equal(await navigate(entries, false), undefined);
+  assert.deepEqual(entries, original);
+  assert.equal(await navigate(entries, true), undefined);
+  assert.doesNotMatch(JSON.stringify(entries), /private/);
+  assert.deepEqual(entries[1].message.content, [
+    said,
+    { ...call, arguments: {} },
+    other,
+  ]);
+  assert.equal(entries[0], original[0]);
+  assert.equal(entries[3], original[3]);
+  assert.equal(original[2].message, reply);
+  assert.deepEqual(await navigate(Object.freeze(original), true), {
+    cancel: true,
+  });
+  assert.deepEqual(
+    original.map((entry) => entry.message),
+    copy,
+  );
+  for (const reason of ["manual", "threshold", "overflow"]) {
+    const preparation = {
+      messagesToSummarize: branch,
+      turnPrefixMessages: branch,
+      firstKeptEntryId: "same",
+    };
+    const res = await before({ preparation, reason }, { hasUI: false });
+    assert.equal(res, undefined);
+    for (const messages of [
+      preparation.messagesToSummarize,
+      preparation.turnPrefixMessages,
+    ]) {
+      assert.equal(messages.length, 4);
+      assert.doesNotMatch(JSON.stringify(messages), /private/);
+      assert.equal(messages[0], visible);
+      assert.deepEqual(messages[1].content, [
+        said,
+        { ...call, arguments: {} },
+        other,
+      ]);
+      assert.equal(messages[2].toolCallId, "a");
+      assert.match(messages[2].content[0].text, /Bookie/);
+      assert.equal(messages[3], read);
+    }
+    assert.equal(preparation.firstKeptEntryId, "same");
+    assert.deepEqual(branch, copy);
+  }
+  const ordinary = Object.freeze({
+    messagesToSummarize: [visible, read],
+    turnPrefixMessages: [],
+  });
+  assert.equal(
+    await before({ preparation: ordinary }, { hasUI: false }),
+    undefined,
+  );
+  const preparation = Object.freeze({
+    messagesToSummarize: branch,
+    turnPrefixMessages: [],
+  });
+  assert.deepEqual(await before({ preparation }, { hasUI: false }), {
+    cancel: true,
+  });
+  assert.deepEqual(branch, copy);
 });
