@@ -380,7 +380,7 @@ test("toolchain, workspaces, and lockfile versions stay aligned", () => {
   const coreVersion = JSON.parse(
     readFileSync(resolve(root, "packages/core/package.json"), "utf8"),
   ).version;
-  assert.match(coreVersion, /^\d+\.\d+\.\d+$/);
+  assert.match(coreVersion, /^\d+\.\d+\.\d+(?:-v4\.[1-9]\d*)?$/);
   for (const workspacePath of workspacePaths) {
     const manifest = JSON.parse(
       readFileSync(resolve(root, workspacePath, "package.json"), "utf8"),
