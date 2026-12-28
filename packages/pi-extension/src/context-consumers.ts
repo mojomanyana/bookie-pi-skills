@@ -31,6 +31,40 @@ const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const textHash = (text: string) =>
   `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+// Only match deliberately prepared, in-memory inputs. A prior digest cannot
+// recreate disclosure permission or cause a vault scan on a new branch.
+function contextKey(bundle: PreparedContextBundle, ids?: readonly string[]) {
+  return textHash(
+    JSON.stringify([
+      "bookie-selected-inputs/v1",
+      bundle.scope,
+      bundle.controlRevision,
+      bundle.binding.destination,
+      bundle.source,
+      bundle.request.project,
+      ids ?? null,
+      bundle.inputs.map(
+        ({
+          uid,
+          path,
+          sourceHash,
+          textHash,
+          representation,
+          sensitivity,
+          truncated,
+        }) => [
+          uid,
+          path,
+          sourceHash,
+          textHash,
+          representation,
+          sensitivity,
+          truncated,
+        ],
+      ),
+    ]),
+  );
+}
 const prefix = (text: string, budget: number) => {
   const bytes = Buffer.from(text);
   let end = Math.min(bytes.length, budget);
@@ -895,9 +929,23 @@ export function registerContextConsumers(
         !validReference(value.reference)
       )
         fail("denied");
+      let reference = value.reference;
+      let key: string | undefined;
+      if (reference.kind === "context" && value.pinContext === true) {
+        const { inputIds } = reference;
+        const match =
+          value.contextKey === undefined
+            ? bundles.get(reference.bundleId)
+            : [...bundles.values()]
+                .reverse()
+                .find((b) => contextKey(b, inputIds) === value.contextKey);
+        if (!match) fail("stale");
+        key = contextKey(match, inputIds);
+        reference = { ...reference, bundleId: match.digest };
+      } else if (value.contextKey !== undefined) fail("denied");
       const resolved = await resolve(
         ctx,
-        value.reference,
+        reference,
         budget(value.maxBytes),
         typeof value.authorizeBody === "function"
           ? (value.authorizeBody as BodyAuthorization)
@@ -909,6 +957,7 @@ export function registerContextConsumers(
         ...base,
         ok: true,
         result: resolved.result,
+        ...(key ? { contextKey: key } : {}),
         assertCurrent: resolved.assertCurrent,
       });
     })().catch((error) => {

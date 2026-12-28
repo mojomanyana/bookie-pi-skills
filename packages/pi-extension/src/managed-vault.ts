@@ -1201,3 +1201,57 @@ export async function nestedBinding(
     };
   }
 }
+
+// Look up one exact ancestor mapping at a time. Never create or repair a
+// mapping, bypass a nearer project or follow a workspace alias.
+export async function enclosingBinding(
+  workspace: string,
+  agentDirectory = getAgentDir(),
+) {
+  if (
+    resolve(workspace) !== workspace ||
+    (await realpath(workspace)) !== workspace
+  )
+    return;
+  async function nearest() {
+    const start = await locate(workspace, agentDirectory);
+    const storeId = await directory(start.store, "private");
+    let at = dirname(workspace);
+    for (
+      let depth = 1;
+      depth <= 12 && at !== dirname(at);
+      depth++, at = dirname(at)
+    ) {
+      if (below(at, start.agent)) return;
+      const key = keyFor(at, await directory(at));
+      if (!(await pathExists(join(start.store, key + ".json")))) continue;
+      const selected = await readBinding(start.store, key);
+      return {
+        at,
+        root: selected.root,
+        identity: JSON.stringify([
+          start.key,
+          start.agentId,
+          storeId,
+          key,
+          selected.id,
+        ]),
+      };
+    }
+  }
+  const found = await nearest();
+  if (
+    !found ||
+    containsDetectedSecret(found.at) ||
+    /[\p{Cc}\p{Cf}\p{Zp}\p{Zl}]/u.test(found.at) ||
+    found.at.length > 240
+  )
+    return;
+  return {
+    ...found,
+    project,
+    async assertCurrent() {
+      if ((await nearest())?.identity !== found.identity) throw denied();
+    },
+  };
+}

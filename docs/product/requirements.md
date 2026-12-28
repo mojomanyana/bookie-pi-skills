@@ -77,3 +77,4 @@ These requirements are authoritative. Specifications may refine them but may not
 | ID | Requirement |
 |---|---|
 | REQ-037 | An interactive trusted parent using Auto may request bounded read-only historical context from one named, existing child project after a successful file read and explicit terminal consent for this session and model. Bookie must recheck both scopes, suppress excluded material and preserve separate write targets. See ADR-0027. |
+| REQ-038 | With a separate interactive grant, a participating subfolder may use one current ready parent action for the current request. Keep unrelated context, execution rights and verification local. |

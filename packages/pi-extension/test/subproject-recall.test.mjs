@@ -117,6 +117,7 @@ function host(cwd) {
   }
   return {
     ctx,
+    events,
     emit,
     begin,
     read,
@@ -427,4 +428,127 @@ test("no session text remains appended after the agent ends", async (t) => {
   assert.match(dump(await root.show([read])), /blue room/);
   await root.emit("agent_end", { messages: [] });
   assert.deepEqual(await root.show([read]), [read]);
+});
+
+test("an enclosing step is discoverable only by an interactive choice and rechecked on use", async (t) => {
+  const { root, child, parent, fingerprint } = await setup(t);
+  let ref, scope;
+  root.events.on("principal:work-root:v1", (req) => req.allow());
+  root.events.on("principal:work-consumer:v1", (req) =>
+    req.accept((s, r) => {
+      scope = s;
+      ref = r;
+      return { id: "w-" + r.note, state: "ready", version: 1 };
+    }),
+  );
+  await root.call("bookie_remember", {
+    title: "Private sample",
+    summary: "Local project",
+    nextAction: "Check the sample.",
+  });
+  assert.ok(ref);
+  const h = host(child);
+  h.events.on("principal:work-root:v1", (req) => req.allow());
+  await h.emit("session_start");
+  t.after(() => h.emit("session_shutdown"));
+  await h.begin("Continue");
+  let pending;
+  h.events.emit("principal:bookie-work:v1", {
+    version: 1,
+    ctx: h.ctx,
+    reply: (r) => (pending = r),
+  });
+  const local = await pending;
+  const before = await fingerprint();
+  assert.notEqual(local.scope, scope);
+  const inspect = (other, folder) => {
+    assert.equal(folder, parent);
+    assert.equal(other, scope);
+    return [{ ref, version: 1 }];
+  };
+  h.choose(0);
+  assert.equal(await local.enclosing(inspect), null);
+  assert.equal(h.requests.length, 1);
+  assert.ok(h.requests[0][0].includes("subject"));
+  h.choose(1);
+  const chosen = await local.enclosing(inspect);
+  assert.equal(chosen.scope, scope);
+  assert.equal((await chosen.resolve(ref)).title, "Private sample");
+  await assert.rejects(chosen.resolve({ ...ref, note: "b".repeat(32) }));
+  assert.equal(await fingerprint(), before);
+  h.disable();
+  await assert.rejects(chosen.check());
+  await assert.rejects(chosen.resolve(ref));
+});
+test("enclosing choices stop at the nearest binding and terminate on changed destination", async (t) => {
+  const { child } = await setup(t);
+  const h = host(join(child, "src"));
+  h.events.on("principal:work-root:v1", (req) => req.allow());
+  await h.emit("session_start");
+  t.after(() => h.emit("session_shutdown"));
+  await h.begin("Continue");
+  let pending;
+  h.events.emit("principal:bookie-work:v1", {
+    version: 1,
+    ctx: h.ctx,
+    reply: (r) => (pending = r),
+  });
+  const local = await pending;
+  let found;
+  await local.enclosing((_, folder) => {
+    found = folder;
+    return [];
+  });
+  assert.equal(found, child);
+  assert.equal(h.requests.length, 0);
+  await h.emit("model_select");
+  await assert.rejects(local.enclosing(() => []));
+});
+
+test("a scoped activity change withdraws stale progress and refreshes once on a later search", async (t) => {
+  const { root, file } = await setup(t);
+  let state = "ready",
+    calls = 0;
+  root.events.on("principal:child-progress:v1", ({ refs, reply }) => {
+    assert.equal(refs.length, 1);
+    assert.match(refs[0].note, /^[0-9a-f]{32}$/);
+    calls++;
+    reply({
+      rows: [{ state, version: 1, command: "privateMarker" }],
+      mark: (state === "ready" ? "a" : "b").repeat(64),
+    });
+  });
+  const excerpt = (messages) =>
+    messages.find((m) => m.customType === "bookie-subproject-v1")?.content ??
+    "";
+  const read = await root.read(file);
+  assert.match(excerpt(await root.show([read])), /"state":"ready"/);
+  state = "unresolved";
+  assert.deepEqual(await root.show([read]), [read]);
+  const search = async (id) => {
+    await root.begin();
+    const req = { toolName: "bookie_search", toolCallId: id };
+    await root.emit("tool_execution_start", {
+      ...req,
+      args: { query: "Lantern" },
+    });
+    await root.emit("tool_execution_end", { ...req, isError: false });
+    return excerpt(
+      await root.show([
+        { role: "toolResult", ...req, isError: false, content: [] },
+      ]),
+    );
+  };
+  const held = await search("held");
+  assert.match(held, /"state":"unresolved"/);
+  assert.doesNotMatch(held, /privateMarker/);
+  assert.doesNotMatch(await search("repeat"), /blue room/);
+  state = "ready";
+  assert.match(await search("cleared"), /"state":"ready"/);
+  assert.equal(root.requests.length, 1);
+  const count = calls;
+  root.revoke();
+  state = "unresolved";
+  assert.doesNotMatch(await search("closed"), /blue room|unresolved/);
+  assert.equal(calls, count);
 });

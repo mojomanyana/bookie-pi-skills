@@ -141,3 +141,8 @@ selectors and checks on Windows and WSL. [Local verification](evidence/BK-059.md
 **BK-072 · Verified locally, private v4 check.** [Evidence](evidence/BK-072.md). [SPEC-003](../specs/003-pi-extension.md), following BK-071. Distribute the Pi source entry, skills and standalone checkpoint helper once. Check the archive contents, host loading, direct helper import and installed consumer on both platforms. Keep the core package and local build available.
 
 **BK-073 · Verified locally, private v4 check.** [Evidence](evidence/BK-073.md). [SPEC-002](../specs/002-core-and-cli.md), following BK-029. Publish complete test process identities before the cancellation exercise observes them. Keep all product timeouts, signal checks and teardown requirements unchanged.
+
+
+**BK-074 · Verified locally, private candidate.** [Evidence](evidence/BK-074.md). Follows BK-058 and BK-071. A trusted interactive subfolder may continue one authorized ready step from the nearest managed parent. Verify cancellation, destination changes, current controls, activity attribution and isolation.
+
+**BK-075 · Verified locally, private candidate.** [Evidence](evidence/BK-075.md). [SPEC-003](../specs/003-pi-extension.md), following the verified BK-074 and BK-071 work. A routine managed draft can return as a review step after an ordinary request without an explicit model save. Keep the two authorized file names only in Bookie. Losing authority must withhold the reference.

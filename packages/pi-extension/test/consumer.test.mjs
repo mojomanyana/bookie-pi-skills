@@ -1508,3 +1508,54 @@ test("one active delivery keeps its sources with an undeclared checkpoint and an
   });
   assert.equal(deliveryForCheckpoint(ctx, "Progress"), undefined);
 });
+
+test("a pinned review uses only freshly prepared exact inputs with active permission", async (t) => {
+  const f = await fixture(t);
+  const original = parsed(
+    await f.call("bookie_context_prepare", {
+      selectors: [{ path: task }],
+      maxBytes: 2000,
+    }),
+  );
+  const resolve = (key, extra = {}) =>
+    new Promise((reply) =>
+      f.events.get("bookie:resolve:v1")({
+        version: 1,
+        sessionId: "session-one",
+        cwd: f.dir,
+        requestId: "trial",
+        reply,
+        reference: { kind: "context", bundleId: original.bundleId },
+        pinContext: true,
+        contextKey: key,
+        maxBytes: 24000,
+        ...extra,
+      }),
+    );
+  const first = await resolve();
+  assert.match(first.contextKey, /^sha256:[a-f0-9]{64}$/);
+  await first.assertCurrent();
+  const read = () => resolve(first.contextKey);
+  await f.emit("session_start");
+  assert.equal((await read()).ok, false);
+  await authorizeDisclosure(f.commands, f.vault, f.ctx);
+  assert.equal((await read()).ok, false);
+  const second = parsed(
+    await f.call("bookie_context_prepare", { fromBundleId: original.bundleId }),
+  );
+  assert.notEqual(second.bundleId, original.bundleId);
+  assert.equal((await resolve()).ok, false);
+  assert.equal(
+    (await resolve(first.contextKey, { pinContext: false })).ok,
+    false,
+  );
+  assert.equal((await resolve("sha256:" + "0".repeat(64))).ok, false);
+  const valid = await read();
+  assert.equal(valid.ok, true);
+  assert.equal(valid.result.excerpt, first.result.excerpt);
+  await valid.assertCurrent();
+  const path = join(f.vault, task);
+  await writeFile(path, (await readFile(path, "utf8")) + "\nChanged\n");
+  await assert.rejects(valid.assertCurrent());
+  assert.equal((await read()).ok, false);
+});

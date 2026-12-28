@@ -368,3 +368,17 @@ This filter covers Bookie tools in the native summary input. It cannot identify 
 ## BK-071 · Finish the pending reference before reading
 
 For a settled read-only result, a current owner may wait for its existing reference queue. Snapshot the queue once. Do not start capture, scan, authorize, replay a worker or follow later additions to the queue. A cancelled wait or a queue still pending at the deadline must stop this handoff before a fresh read. Preserve the independent current-source and authority checks. No registry entry alone proves a worker result.
+
+## BK-074 · Continue an enclosing project step
+
+Private implementation verified on Windows and Ubuntu WSL. [Evidence](../planning/evidence/BK-074.md).
+
+Under REQ-024/025/038 and ADR-0031, resolve one explicitly selected action for the current destination and request, rechecking both bindings and controls. Keep normal Bookie reads and writes local. A fresh request needs fresh authority.
+
+## Research references on a saved next action
+
+Private evaluation under ADR-0028 and REQ-011. A current action can carry up to six previously registered Scout references from its own checkpoint. Match the project, working directory, original session, call and exact source identity before offering a locator. Keep partial status visible. Withhold ambiguous or suppressed references. A manifest gives no body access. Read the original through the existing authorized reference reader and recheck current access on each use. Do not copy research into the scheduling store or transfer evidence to a replacement step.
+
+## BK-075 · Resume an observed draft under existing Auto authority
+
+Verified in a [private evaluation](../planning/evidence/BK-075.md) under REQ-011, ADR-0016, ADR-0021 and ADR-0028. A trusted parent may retain a routine structured reference when a named, fully read local brief identifies a single newly written artifact. The observer must check the selected task, unchanged files and active permission again at publication. An earlier explicit save, refusal, missing scope or ambiguous result suppresses this fallback. Bookie owns the wording and the project note. No transcript, file contents, command, test result or automatic acceptance enters the note. Return only an opaque step receipt. Reuse the canonical note path and existing withdrawal and read-back checks. Disabling automatic capture, switching off Auto, or restoring the preceding packages stops new records.

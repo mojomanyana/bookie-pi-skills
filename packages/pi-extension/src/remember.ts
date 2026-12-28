@@ -1,4 +1,4 @@
-import { notifyWork } from "./follow-up.js";
+import { notifyWork, type DraftWriter } from "./follow-up.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -122,8 +122,9 @@ export function rememberTool(
   captureResult?: ReturnType<
     typeof registerProducerBridge
   >["captureCheckpointResult"],
+  installDraftWriter?: (write: DraftWriter) => void,
 ) {
-  async function bind(ctx: ExtensionContext) {
+  async function bind(ctx: ExtensionContext, current?: () => Promise<void>) {
     const selected = await managed.get(ctx);
     if (
       !selected ||
@@ -139,6 +140,7 @@ export function rememberTool(
     const assertCurrent = async () => {
       await ticket.assertCurrent();
       await capture.assertManaged(selected);
+      await current?.();
     };
     const linkToTask = noteLink?.(ctx);
     async function save(
@@ -500,6 +502,25 @@ export function rememberTool(
     return { assertCurrent, save };
   }
 
+  installDraftWriter?.(async (ctx, brief, file, current) => {
+    const scope = await bind(ctx, current);
+    await scope.assertCurrent();
+    const note = {
+      title: "Review " + file,
+      summary:
+        "Pi created a local draft from a named project document. Verification and acceptance remain open.",
+      nextAction:
+        "Read " +
+        brief +
+        " and inspect " +
+        file +
+        " before continuing. Recheck changed requirements with the current request.",
+      doneWhen:
+        "Check the current file against the current request and report any gaps. This record grants no approval.",
+    };
+    return (await scope.save(note, ctx.signal)).director;
+  });
+
   const deliveries = registerDeliveryHandoff(pi, bind);
   return defineTool({
     name: "bookie_remember",
@@ -517,10 +538,10 @@ export function rememberTool(
         includeEvidence: Type.Optional(
           Type.Array(Type.Enum([...evidenceKinds]), {
             minItems: 1,
-            maxItems: 3,
+            maxItems: evidenceKinds.length,
             uniqueItems: true,
             description:
-              "Link observed receipts from this request; ambiguity returns choices first.",
+              "Link observed receipts from this request. Use command for a shell action or validation for a test. Ambiguity returns choices first.",
           }),
         ),
         evidenceCallIds: Type.Optional(
