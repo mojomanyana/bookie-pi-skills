@@ -208,3 +208,110 @@ test("an alternate tool payload cannot restore a withheld answer or override aut
   );
   assert.equal(message.structuredContent, "unapproved result");
 });
+
+test("research handoff checks exact author, note receipt, project and current body rights", async () => {
+  const { registeredResearch } = await import("../dist/follow-up.js");
+  const { createHash } = await import("node:crypto");
+  const sha = (v) => createHash("sha256").update(v).digest("hex");
+  const r = {
+    version: 1,
+    producer: "pi-scout-research",
+    kind: "research-brief",
+    session: sha("original"),
+    sha256: sha("source"),
+    bytes: 653,
+  };
+  const record = {
+    producer: r.producer,
+    kind: r.kind,
+    producerInstance: "scout:resolve:v1",
+    operationId: "first",
+    executionId: "first",
+    owner: { sessionId: "original", cwd: "work" },
+    reference: { locator: r.session, sha256: r.sha256, byteLength: r.bytes },
+  };
+  const id = "sha256:" + sha("registered");
+  const project = { uid: "current" };
+  const row = { record, id, project, sensitivity: "internal" };
+  const ticket = {
+    scope: { project },
+    classes: ["internal"],
+    controls: { registrations: [row], controls: [] },
+    producerBodyClass: () => undefined,
+  };
+  const source = {
+    kind: "research",
+    sessionId: "original",
+    callId: "first",
+    tool: "scout_research",
+    reference: r,
+    registrationId: id,
+    status: "partial",
+    summary: "private summary",
+  };
+  const resolve = (a = ticket, x = source) =>
+    registeredResearch(a, "work", [x]);
+  const expected = { registrationId: id, part: "manifest", status: "partial" };
+  assert.deepEqual(resolve(), [expected]);
+  assert.deepEqual(
+    resolve({ ...ticket, producerBodyClass: () => "internal" }),
+    [{ ...expected, part: "brief" }],
+  );
+  assert.deepEqual(
+    resolve({ ...ticket, producerBodyClass: () => "restricted" }),
+    [expected],
+  );
+  const hidden = [{ status: "unavailable" }];
+  for (const patch of [
+    { project: { uid: "other" } },
+    { sensitivity: "private" },
+    { id: "sha256:" + sha("different") },
+    ...[
+      { executionId: "other" },
+      { operationId: "other" },
+      { owner: { sessionId: "original", cwd: "other" } },
+      { owner: { sessionId: "different", cwd: "work" } },
+      { reference: { ...record.reference, byteLength: 2 } },
+      { reference: { ...record.reference, sha256: sha("different") } },
+      { producerInstance: "other" },
+    ].map((change) => ({ record: { ...record, ...change } })),
+  ]) {
+    assert.deepEqual(
+      resolve({
+        ...ticket,
+        controls: { registrations: [{ ...row, ...patch }], controls: [] },
+      }),
+      hidden,
+    );
+  }
+  assert.deepEqual(
+    resolve({
+      ...ticket,
+      controls: { registrations: [row, row], controls: [] },
+    }),
+    hidden,
+  );
+  assert.deepEqual(
+    resolve({
+      ...ticket,
+      controls: {
+        registrations: [row],
+        controls: [
+          { project, target: { kind: "producer", registrationId: id } },
+        ],
+      },
+    }),
+    hidden,
+  );
+  assert.deepEqual(
+    resolve(ticket, { ...source, status: "private summary" }),
+    hidden,
+  );
+  assert.deepEqual(
+    resolve(ticket, {
+      ...source,
+      reference: { ...r, session: sha("different") },
+    }),
+    hidden,
+  );
+});

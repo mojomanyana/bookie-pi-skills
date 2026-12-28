@@ -6,14 +6,16 @@ import {
   type RecallState,
 } from "pi-bookie-core";
 
-export const evidenceKinds = ["research", "decision", "validation"] as const;
+// A shell call is linked only when explicitly requested, never by delivery.
+const automaticKinds = ["research", "decision", "validation"] as const;
+export const evidenceKinds = [...automaticKinds, "command"] as const;
 type EvidenceKind = (typeof evidenceKinds)[number];
 export type EvidenceSelection = {
   includeEvidence?: EvidenceKind[];
   evidenceCallIds?: string[];
 };
 type CallLocator = {
-  kind: EvidenceKind | "command";
+  kind: EvidenceKind;
   sessionId: string;
   callId: string;
   tool: string;
@@ -243,7 +245,7 @@ export function selectCheckpointEvidence(
   automatic = false,
 ): SelectionResult {
   const requested =
-    selection.includeEvidence ?? (automatic ? evidenceKinds : []);
+    selection.includeEvidence ?? (automatic ? automaticKinds : []);
   const exact = selection.evidenceCallIds ?? [];
   if (!requested.length && !exact.length)
     return { status: "selected", sources: [], missing: [] };
@@ -351,7 +353,7 @@ export function selectCheckpointEvidence(
   for (const kind of requested) {
     if (!automatic && sources.some((s) => s.kind === kind)) continue;
     const matches = current.filter((c) => c.kind === kind);
-    if (automatic) {
+    if (automatic && kind !== "command") {
       sources.push(...matches.filter((c) => !sources.includes(c)));
       if (!matches.length) missing.push(kind);
       continue;

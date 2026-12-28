@@ -9,16 +9,26 @@ import {
   loadConcept,
   containsDetectedSecret,
 } from "pi-bookie-core";
+import { isScoutCheckpointEvidence } from "./checkpoint-evidence.js";
 import { activitySections, validOpenChoice } from "./open-choice.js";
 import type { createManagedMemory } from "./managed-memory.js";
-import type { createDisclosureAuthority } from "./disclosure-authority.js";
+import { enclosingBinding } from "./managed-vault.js";
+import {
+  relatedScope,
+  type createDisclosureAuthority,
+} from "./disclosure-authority.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import { loadEcosystemConfig } from "./ecosystem-config.js";
 
 type Disclosure = ReturnType<typeof createDisclosureAuthority>;
 type Ticket = Awaited<ReturnType<Disclosure["capture"]>>;
 type Ref = { note: string; stamp: string; choice: boolean };
-type Sink = (scope: string, ref: Ref, predecessor?: Ref) => unknown;
+type Sink = (
+  scope: string,
+  ref: Ref,
+  predecessor?: Ref,
+  commands?: readonly string[],
+) => unknown;
 const hash = (data: unknown) =>
   createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unavailable = () =>
@@ -68,7 +78,13 @@ const enabled = (pi: ExtensionAPI, ctx: ExtensionContext) =>
   observing(pi, ctx);
 // Only Bookie dereferences project text. The reference is deterministic within
 // this vault, and the control store only receives the key, fingerprint and gate.
-async function read(ticket: Ticket, note: string) {
+async function read(
+  ticket: Pick<
+    Ticket,
+    "managedWorkspace" | "root" | "scope" | "allows" | "assertCurrent"
+  >,
+  note: string,
+) {
   if (!ticket.managedWorkspace || typeof note !== "string" || !hex.test(note))
     throw unavailable();
   const path = posix.join(
@@ -137,6 +153,25 @@ async function read(ticket: Ticket, note: string) {
     doneWhen,
     after,
     question: ref.choice ? question : undefined,
+    // Carry only opaque matches from the canonical note. The receiving
+    // request must independently have observed the same completed calls.
+    commands: Array.isArray(bookie.checkpoint_evidence)
+      ? bookie.checkpoint_evidence
+          .filter(
+            (x) =>
+              object(x) &&
+              x.tool === "bash" &&
+              (x.kind === "command" || x.kind === "validation") &&
+              typeof x.sessionId === "string" &&
+              typeof x.callId === "string",
+          )
+          .map((x) => hash([x.sessionId, x.callId]))
+      : [],
+    research: Array.isArray(bookie.checkpoint_evidence)
+      ? bookie.checkpoint_evidence
+          .filter((x) => object(x) && x.kind === "research")
+          .slice(0, 6)
+      : [],
   };
 }
 
@@ -184,6 +219,9 @@ export async function notifyWork(
       workScope(ticket.root, ticket.scope.project.uid),
       Object.freeze(checked.ref),
       prior ? Object.freeze(prior.ref) : undefined,
+      doneWhen && !prior && !checked.ref.choice && checked.commands.length
+        ? Object.freeze(checked.commands)
+        : undefined,
     );
     if (
       object(receipt) &&
@@ -234,6 +272,13 @@ export function registeredWorkResult(
       );
     },
   );
+  return permittedLocator(ticket, matches, "final");
+}
+function permittedLocator(
+  ticket: Ticket,
+  matches: readonly Ticket["controls"]["registrations"][number][],
+  body: "brief" | "final",
+) {
   const row = matches.length === 1 ? matches[0] : undefined;
   if (
     !row ||
@@ -253,9 +298,64 @@ export function registeredWorkResult(
   const classification = ticket.producerBodyClass(row.record);
   const part =
     classification && ticket.classes.includes(classification)
-      ? "final"
+      ? body
       : "manifest";
   return { registrationId: row.id, part };
+}
+
+// Only receipts explicitly saved on this exact action can cross a restart.
+export function registeredResearch(
+  ticket: Ticket,
+  cwd: string,
+  sources: unknown[],
+) {
+  return sources.map((source) => {
+    const missing = { status: "unavailable" as const };
+    if (
+      !object(source) ||
+      !isScoutCheckpointEvidence(source) ||
+      !("registrationId" in source) ||
+      !["partial", "tool-returned", "tool-error"].includes(source.status) ||
+      source.reference.session !==
+        createHash("sha256").update(source.sessionId).digest("hex")
+    )
+      return missing;
+    const ref = source.reference;
+    const matches = ticket.controls.registrations.filter(
+      ({ id, project, record: r }) =>
+        id === source.registrationId &&
+        project.uid === ticket.scope.project.uid &&
+        r.producer === ref.producer &&
+        r.producerInstance === "scout:resolve:v1" &&
+        r.kind === ref.kind &&
+        r.owner.cwd === cwd &&
+        r.owner.sessionId === source.sessionId &&
+        r.operationId === source.callId &&
+        r.executionId === source.callId &&
+        r.reference.locator === ref.session &&
+        r.reference.sha256 === ref.sha256 &&
+        r.reference.byteLength === ref.bytes,
+    );
+    const locator = permittedLocator(ticket, matches, "brief");
+    return locator ? { ...locator, status: source.status } : missing;
+  });
+}
+export type DraftWriter = (
+  ctx: ExtensionContext,
+  brief: string,
+  file: string,
+  current: () => Promise<void>,
+) => Promise<unknown>;
+
+function localName(name: string) {
+  return (
+    typeof name === "string" &&
+    /^[A-Za-z0-9_][A-Za-z0-9_-]{0,55}\.[A-Za-z0-9]{1,9}$/u.test(name) &&
+    !/(?:secret|credential|password|token|id_rsa|private[_-]?key|\.pem$|\.key$|\.env$|\.pfx$|\.kdbx$)/iu.test(
+      name,
+    ) &&
+    !containsDetectedSecret(name)
+  );
 }
 
 export function registerFollowUp(
@@ -268,6 +368,7 @@ export function registerFollowUp(
     ctx: ExtensionContext,
     signal?: AbortSignal,
   ) => Promise<boolean>,
+  saveDraft: DraftWriter,
 ) {
   let epoch = 0;
   const invalidate = () => {
@@ -319,6 +420,140 @@ export function registerFollowUp(
     return Object.freeze({
       scope: workScope(ticket.root, ticket.scope.project.uid),
       check,
+      // The observer can supply two checked names, never a note body or user choice.
+      async recordDraft(
+        brief: string,
+        file: string,
+        current: () => Promise<void>,
+      ) {
+        if (
+          !localName(brief) ||
+          !localName(file) ||
+          !/\.(md|txt|rst)$/iu.test(brief) ||
+          brief.toLowerCase() === file.toLowerCase() ||
+          typeof current !== "function"
+        )
+          throw unavailable();
+        const guard = async () => {
+          await check();
+          await current();
+          allowed();
+          if (loadEcosystemConfig().bookie?.autoDistill === false)
+            throw unavailable();
+        };
+        await guard();
+        return saveDraft(ctx, brief, file, guard);
+      },
+      async enclosing(
+        inspect: (
+          scope: string,
+          folder: string,
+        ) => { ref: Ref; version: number }[],
+      ) {
+        await check();
+        const source = await enclosingBinding(cwd);
+        if (!source) return;
+        const guard = async () => {
+          await check();
+          let ok = false;
+          pi.events.emit("principal:subproject-check:v1", {
+            version: 1,
+            cwd,
+            sessionId: sid,
+            allow() {
+              ok = true;
+            },
+          });
+          if (!ok) throw unavailable();
+        };
+        await guard();
+        const other = await relatedScope(source, ticket);
+        const scope = workScope(source.root, other.scope.project.uid);
+        const rows = inspect(scope, source.at);
+        if (!rows.length) return;
+        if (rows.length > 10 || typeof ctx.ui.select !== "function")
+          throw unavailable();
+        const labels = ["Keep projects separate"];
+        const choices = [];
+        for (const { ref, version } of rows) {
+          const value = await read(other, ref.note);
+          if (
+            value.ref.stamp !== ref.stamp ||
+            ref.choice ||
+            value.ref.choice ||
+            value.after
+          )
+            continue;
+          labels.push(
+            String(labels.length) +
+              ". " +
+              JSON.stringify(value.title).slice(0, 110) +
+              " [" +
+              ref.note.slice(-8) +
+              "]",
+          );
+          choices.push({ ref: Object.freeze({ ...ref }), version });
+        }
+        if (!choices.length) return null;
+        const { provider, model } = ticket.binding.destination;
+        const destination = provider + "/" + model;
+        if (
+          /[\p{Cc}\p{Cf}\p{Zp}\p{Zl}]/u.test(destination) ||
+          containsDetectedSecret(destination) ||
+          destination.length > 192
+        )
+          throw unavailable();
+        await other.assertCurrent();
+        await guard();
+        const answer = await ctx.ui.select(
+          "Continue one step from " +
+            source.at +
+            " here? Share its title, next action and check with " +
+            destination +
+            " for this request. Report tool counts and outcomes back. Verify in the original project.",
+          [...labels],
+          ctx.signal ? { signal: ctx.signal } : undefined,
+        );
+        const pick = choices[labels.indexOf(answer ?? "") - 1];
+        if (!pick) return null;
+        const verify = async () => {
+          await other.assertCurrent();
+          await guard();
+          if (
+            !inspect(scope, source.at).some(
+              (row) =>
+                row.ref.note === pick.ref.note &&
+                row.ref.stamp === pick.ref.stamp &&
+                row.version === pick.version &&
+                !row.ref.choice,
+            )
+          )
+            throw unavailable();
+        };
+        await verify();
+        return Object.freeze({
+          ...pick,
+          scope,
+          check: verify,
+          async resolve(ref: Ref) {
+            if (
+              ref.note !== pick.ref.note ||
+              ref.stamp !== pick.ref.stamp ||
+              ref.choice
+            )
+              throw unavailable();
+            await verify();
+            const value = await read(other, pick.ref.note);
+            if (value.ref.stamp !== pick.ref.stamp) throw unavailable();
+            await verify();
+            return {
+              title: value.title,
+              nextAction: value.nextAction,
+              doneWhen: value.doneWhen,
+            };
+          },
+        });
+      },
       async settle(signal?: AbortSignal) {
         allowed();
         const ready = await waitForPendingSync(ctx, signal);
@@ -330,8 +565,8 @@ export function registerFollowUp(
         const result = await read(ticket, ref.note);
         if (result.ref.stamp !== ref.stamp || result.ref.choice !== ref.choice)
           throw unavailable();
-        let report;
-        if (evidence) {
+        let report, research;
+        if (evidence || result.research.length) {
           const catalog = await disclosure.capture(
             ticket.root,
             ctx,
@@ -342,13 +577,16 @@ export function registerFollowUp(
             catalog.scope.project.uid !== ticket.scope.project.uid
           )
             throw unavailable();
-          report = registeredWorkResult(catalog, cwd, evidence);
+          if (evidence) report = registeredWorkResult(catalog, cwd, evidence);
+          if (result.research.length)
+            research = registeredResearch(catalog, cwd, result.research);
           await catalog.assertCurrent();
         }
         await check();
-        if (report) offerReferenceReader();
+        if (report || research) offerReferenceReader();
         return {
           ...(report ? { report } : {}),
+          ...(research ? { research } : {}),
           path: result.path,
           title: result.title,
           nextAction: result.nextAction,

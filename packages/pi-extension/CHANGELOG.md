@@ -1,5 +1,9 @@
 # pi-bookie release notes
 
+## [1.6.0-v4.2]
+
+- Preserve authorized work references across sessions and recover recent scoped activity under the current Bookie grant. Record a checked draft for review without treating it as approved.
+
 ## [1.6.0-v4.1]
 
 - Add time-aware recall, scoped recovery, and current-access checks for Pi history.

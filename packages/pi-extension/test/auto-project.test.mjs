@@ -138,6 +138,31 @@ test("a source-backed routine checkpoint keeps bounded decisions and test locato
     }),
   );
   assert.equal(forged.status, "evidence-selection-needed");
+  const command = call("shell-1", "bash", { command: "PRIVATE_COMMAND" }, {});
+  branch.push(...command);
+  const selectShell = () =>
+    first
+      .call("bookie_remember", {
+        title: "Queue status",
+        summary: "A check is still required.",
+        includeEvidence: ["command"],
+        nextAction: "Inspect the queue.",
+        doneWhen: "Verify the item count.",
+      })
+      .then(JSON.parse);
+  const shell = await selectShell();
+  assert.equal(shell.status, "saved");
+  assert.deepEqual(
+    shell.evidence.map((e) => e.callId),
+    ["shell-1"],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(shell),
+    /PRIVATE_COMMAND|PRIVATE_TOOL_BODY/,
+  );
+  branch.push(...call("shell-2", "bash", { command: "pwd" }, {}));
+  assert.equal((await selectShell()).status, "evidence-selection-needed");
+  branch.splice(-4);
   const oldDelivery = "principal-delivery:" + "a".repeat(32);
   const oldNote = JSON.parse(
     await first.call("bookie_remember", {
@@ -2447,6 +2472,37 @@ test("verified next actions use opaque references and lose access with the Booki
   assert.equal(details.nextAction, note.nextAction);
   assert.equal(details.path, before.readBack.value);
   assert.equal(details.question, undefined);
+  // A local continuation is fixed by Bookie. Callers cannot supply prose or proof.
+  const observed = async () => {};
+  for (const unsafe of [
+    "../secret.md",
+    "record.md\\extra",
+    "a\n.md",
+    ".env",
+    "id_rsa.md",
+    "passwords.txt",
+    "/outside.md",
+    "url:port.md",
+    "account@label.md",
+  ])
+    await assert.rejects(async () =>
+      grant.recordDraft(unsafe, "table.csv", observed),
+    );
+  await assert.rejects(async () =>
+    grant.recordDraft("exhibit.md", "table.csv", async () => {
+      throw Error("withdrawn");
+    }),
+  );
+  const receipt = await grant.recordDraft("exhibit.md", "table.csv", observed);
+  assert.equal(receipt?.state, "ready");
+  const recovered = await grant.resolve(saved.ref);
+  assert.match(recovered.nextAction, /exhibit\.md.*table\.csv/);
+  assert.match(recovered.doneWhen, /check/i);
+  assert.doesNotMatch(JSON.stringify(saved), /exhibit|table/);
+  assert.equal(
+    (await grant.recordDraft("exhibit.md", "table.csv", observed))?.id,
+    receipt.id,
+  );
   const pending = { ...note, openChoice: "Which display do we check first?" };
   await writer.call("bookie_remember", pending);
   assert.equal(saved.ref.choice, true);

@@ -939,14 +939,6 @@ export default function registerBookie(pi: ExtensionAPI): void {
   // rarely needed ones once the session shows a need (ADR-0025). Workspace trust, disclosure
   // authority, and approvals remain enforced at call time.
   const offerReferenceReader = registerToolActivation(pi);
-  registerFollowUp(
-    pi,
-    managed,
-    authority,
-    disclosure,
-    offerReferenceReader,
-    producerBridge.waitForPendingSync,
-  );
   pi.registerTool(defer(proposeMemoryTool(pi, managed, authority, disclosure)));
   pi.registerTool(
     defer(
@@ -959,6 +951,16 @@ export default function registerBookie(pi: ExtensionAPI): void {
         taskHistory.noteLink,
         checkCheckpointSource,
         producerBridge.captureCheckpointResult,
+        (save) =>
+          registerFollowUp(
+            pi,
+            managed,
+            authority,
+            disclosure,
+            offerReferenceReader,
+            producerBridge.waitForPendingSync,
+            save,
+          ),
       ),
     ),
   );

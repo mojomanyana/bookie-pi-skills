@@ -100,3 +100,5 @@ This page is the stable entry point for product and engineering context.
 - [Managed identifier routing](architecture/decisions/0029-managed-identifier-routing.md) covers the private BK-066 interoperability check.
 
 - [Time-aware recall](architecture/decisions/0030-time-aware-recall.md) covers private BK-067.
+
+- [One enclosing action](architecture/decisions/0031-enclosing-work.md) (ADR-0031) and [local verification](planning/evidence/BK-074.md).

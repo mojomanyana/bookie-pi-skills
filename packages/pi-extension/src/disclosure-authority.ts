@@ -522,3 +522,60 @@ export function createDisclosureAuthority(
     },
   };
 }
+
+// The active destination and the related project must both allow each note.
+export async function relatedScope(
+  child: { root: string; project: string; assertCurrent(): Promise<void> },
+  parent: { classes: readonly string[]; assertCurrent(): Promise<void> },
+) {
+  await parent.assertCurrent();
+  await child.assertCurrent();
+  const project = await inspectConcept(
+    child.root,
+    { path: child.project },
+    { maxContentBytes: 1 },
+  );
+  if (
+    !project.ok ||
+    project.type !== "Project" ||
+    project.handling !== "ordinary"
+  )
+    throw Error(DISCLOSURE_WITHHELD);
+  const scoped = await inspectRecallScope(child.root, project.source);
+  const controls = await readRecallState(child.root);
+  if (
+    !scoped.ok ||
+    !controls.ok ||
+    !/^sha256:[a-f0-9]{64}$/u.test(controls.controlsRevision)
+  )
+    throw Error(DISCLOSURE_WITHHELD);
+  const { scope } = scoped;
+  const classes = parent.classes.filter(
+    (c) =>
+      ["internal", "public"].includes(c) &&
+      scope.sensitivityClasses.includes(c) &&
+      !scope.excludedClasses.includes(c),
+  );
+  if (!allowsCanonical(scope, classes, controls, project))
+    throw Error(DISCLOSURE_WITHHELD);
+  return {
+    root: child.root,
+    scope,
+    managedWorkspace: true,
+    allows: (item: unknown) => allowsCanonical(scope, classes, controls, item),
+    async assertCurrent() {
+      await child.assertCurrent();
+      const current = await inspectRecallScope(child.root, scope.project);
+      const state = await readRecallState(child.root);
+      if (
+        !current.ok ||
+        JSON.stringify(current.scope) !== JSON.stringify(scope) ||
+        !state.ok ||
+        state.controlsRevision !== controls.controlsRevision
+      )
+        throw Error(DISCLOSURE_WITHHELD);
+      await parent.assertCurrent();
+      await child.assertCurrent();
+    },
+  };
+}
