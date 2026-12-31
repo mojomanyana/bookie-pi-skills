@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import {
@@ -14,8 +15,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { captureTaskFiles, openTaskHistory } from "pi-bookie-core";
 import registerBookie from "../dist/index.js";
 import { countLooks, modelContext } from "./disclosure-fixture.mjs";
 
@@ -566,6 +569,117 @@ test("native edits capture an opted-in new source file before and after, and opt
   );
   await h.event("tool_result", changes("unrelated", "report.md"));
   await h.event("session_shutdown");
+});
+
+test("an export and an import say when the content of a file was left out, and nothing when it was not", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-left-out-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  const cwd = join(root, "work"),
+    other = join(root, "other"),
+    agent = join(root, "agent");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(async () => {
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prior;
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await Promise.all([cwd, other, agent].map((p) => mkdir(p, { mode: 0o700 })));
+  const from = host(cwd),
+    to = host(other, true, "other-session");
+  await from.event("session_start");
+  await from.event("before_agent_start");
+  const storage = join(agent, "bookie-project-memory");
+  const ledger = (await readdir(storage)).find((n) => n.startsWith("ledger-"));
+  await to.event("session_start");
+  await to.event("before_agent_start");
+  /** Runs the command, gives this answer to its question and returns its last message. */
+  const run = async (h, action, answer) => {
+    let message;
+    await h.commands.get("bookie-task").handler(action, {
+      ...h.ctx,
+      mode: "tui",
+      isIdle: () => true,
+      ui: {
+        ...h.ctx.ui,
+        editor: async () => answer,
+        input: async () => answer,
+        confirm: async () => true,
+        notify: (s) => (message = s),
+      },
+    });
+    return message;
+  };
+  const exported = async () => {
+    const message = await run(from, "export");
+    const file = message.match(/ to (.+?\.json)(?:\.|$)/u)?.[1];
+    assert.ok(file, message);
+    return { message, file, archive: JSON.parse(await readFile(file, "utf8")) };
+  };
+  const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+  await writeFile(join(cwd, "a.txt"), "Harmless\n");
+  await writeFile(join(cwd, "ci.txt"), "x");
+  await run(from, "track", "a.txt\nci.txt");
+  await run(from, "checkpoint");
+  const whole = await exported();
+  assert.ok(whole.message.endsWith(".json"), whole.message);
+  assert.match(
+    await run(from, "import", whole.file),
+    /Current selection retained\.$/u,
+  );
+
+  // An earlier version kept this file: it did not know this kind of key yet.
+  const secret = "DB_PASSWORD=pineapple\n";
+  const old = structuredClone(whole.archive);
+  const [bundle] = old.bundles;
+  for (const { manifest } of bundle.checkpoints)
+    for (const file of manifest.entries)
+      if (file.path === "ci.txt") {
+        file.digest = sha256(secret);
+        file.size = secret.length;
+      }
+  bundle.blobs = ["Harmless\n", secret]
+    .map((text) => ({
+      sha256: sha256(text),
+      data: Buffer.from(text).toString("base64"),
+    }))
+    .sort((a, b) => (a.sha256 < b.sha256 ? -1 : 1));
+  delete bundle.bundleId;
+  bundle.bundleId = sha256(JSON.stringify(bundle));
+  delete old.archiveId;
+  old.archiveId = sha256(JSON.stringify(old));
+  const leftOut =
+    /\. The content of 1 file was left out because it seems to hold a password or a key\.$/u;
+  const file = join(root, "old.json");
+  await writeFile(file, JSON.stringify(old));
+  assert.match(await run(to, "import", file), leftOut);
+
+  const store = await openTaskHistory({
+    vault: join(storage, ledger, "vault"),
+    projectId: whole.archive.projectId,
+    assertCurrent: async () => {},
+  });
+  await writeFile(join(cwd, "ci.txt"), "y");
+  await store.capture(
+    await store.selected(),
+    await captureTaskFiles(cwd, ["ci.txt"], async () => {}),
+  );
+  const db = new DatabaseSync(join(storage, ledger, "task-history-v1.sqlite"));
+  db.prepare("UPDATE staging SET digest=?, bytes=? WHERE digest=?").run(
+    sha256(secret),
+    Buffer.from(secret),
+    sha256("y"),
+  );
+  db.prepare(
+    "UPDATE checkpoints SET manifest=replace(replace(manifest,?,?),'\"size\":1}',?) WHERE object IS NULL",
+  ).run(sha256("y"), sha256(secret), `"size":${secret.length}}`);
+  db.close();
+  const partly = await exported();
+  assert.match(partly.message, leftOut);
+  assert.equal(
+    partly.archive.bundles[0].blobs.filter((b) => b.withheld).length,
+    1,
+  );
+  for (const h of [from, to]) await h.event("session_shutdown");
 });
 
 test("explicit export retains linked canonical question and verified answer without including another task", async (t) => {
@@ -2870,6 +2984,18 @@ for (const alone of [false, true])
       const gate = await save("Gate", "The gate is shut.");
       await save("Gate", "The gate is open.", [gate]);
       assert.deepEqual(await h.temporary(messages), first);
+      // Another window changes a note. Beside a package that decides about windows, the next request reads all notes again.
+      const storage = join(root, "agent", "bookie-project-memory");
+      const ledger = (await readdir(storage)).find((name) =>
+        name.startsWith("ledger-"),
+      );
+      const file = join(storage, ledger, "vault", gate);
+      await writeFile(file, (await readFile(file, "utf8")) + "It creaks.\n");
+      looks();
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), alone ? 0 : 1);
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), 0);
       await save("Harbour port", "The harbour uses port 9090.", [port]);
       assert.deepEqual(await h.temporary(messages), messages);
     },

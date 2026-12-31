@@ -9,7 +9,7 @@
 - A project memory may hold 50,000 notes and 512 MiB. Before, Bookie refused it above 2,000 notes or 16 MiB.
 - When a text is too large, the refusal says how large it is, how large it may be and what to do instead.
 - Open questions no longer disappear from the dashboard behind fifty answered ones.
-- Beside Director, a request no longer reads all notes again to check the reminder. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes about two to five seconds and a save eight to twenty.
+- Beside Director, a request reads all notes again for the reminder only after one of them has changed. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes about two to five seconds and a save eight to twenty.
 
 ### Correcting a note
 
@@ -39,6 +39,7 @@
 
 - One archive holds 256 MiB, 5,000 tasks and 500,000 entries, instead of 32 MiB, 128 tasks and 10,000 entries.
 - `/bookie-task track` and `/bookie-task checkpoint` name the files whose content is not kept, and why. The limit of 4 MiB for all tracked files together is gone; 32 files of 1 MiB each remain.
+- A file that seems to hold a password or a key no longer stops an export or an import. Its content is left out, and the message says of how many files.
 
 ### Changed tools
 

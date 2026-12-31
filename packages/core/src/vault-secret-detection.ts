@@ -476,17 +476,20 @@ function namedValues(text: string): NamedValue[] {
 /** "if (password==other)", but not "DB_PASSWORD==7k9!xQ2mLp", where the value itself begins with an equals sign. */
 function isComparison(value: string): boolean {
   return (
-    /^=(?:\$\{|-?\d+$|[A-Za-z_$][\w$.]*(?:$|[([?:]|&&|\|\|))/.test(value) &&
-    !isJumbled(value)
+    /^=(?:\$\{|-?\d+$|[&*!]?[A-Za-z_$](?:[\w$.]|->|::)*(?:$|[([?:]|&&|\|\|))/.test(
+      value,
+    ) && !isJumbled(value)
   );
 }
 
-/** "OpenAI(api_key=key)": in a call the bare word after the equals sign is the name of a variable. */
+/** "OpenAI(api_key=key)": in a call the bare word after the equals sign is the name of a variable, unless it looks random. */
 function isArgument(text: string, { at, sign }: NamedValue, clause: string) {
+  const word = /^[\w.]*/.exec(clause)?.[0] ?? "";
   return (
     sign === "=" &&
     /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:[,)]|$)/.test(clause) &&
-    !looksLikeKey(/^[\w.]*/.exec(clause)?.[0] ?? "") &&
+    !looksLikeKey(word) &&
+    (isCredentialKey(word) || !isJumbled(word)) &&
     /[\w\])]\((?:(?:[^()]|\([^()]*\))*[,\s])?$/.test(
       text.slice(Math.max(0, at - nearness), at),
     )

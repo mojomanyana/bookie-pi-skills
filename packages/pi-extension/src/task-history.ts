@@ -27,6 +27,7 @@ import {
   taskObservation,
   taskOwners,
   validTaskFilePath,
+  withheldFiles,
   type CapturedTaskFiles,
   type FileBoundary,
   type TaskHistory,
@@ -66,6 +67,16 @@ function notKept(files: CapturedTaskFiles) {
     .filter((entry) => entry.status === "excluded")
     .map((entry) => entry.path);
   return names.length ? ` Not kept: ${names.join(", ")}. ${KEEPS}` : "";
+}
+/** One sentence when the content of a file or a note is not in an archive, otherwise nothing. */
+function leftOut(files: number, notes: number) {
+  const what = [
+    files && `${files} file${files === 1 ? "" : "s"}`,
+    notes && `${notes} note${notes === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return what.length
+    ? ` The content of ${what.join(" and ")} was left out because it seems to hold a password or a key.`
+    : "";
 }
 const unavailable = () =>
   Error("Task history is unavailable for this session and selection.");
@@ -930,6 +941,7 @@ export function registerTaskHistory(
             if (!verifyMemory) throw unavailable();
             await verifyMemory();
           });
+          const withheld = withheldFiles(archive.bundles);
           ctx.ui.notify(
             "Exported " +
               archive.bundles.reduce((n, b) => n + 1 + b.subtasks.length, 0) +
@@ -939,7 +951,10 @@ export function registerTaskHistory(
               dest +
               (archive.memory.limited
                 ? ". Some memory records were unavailable or outside capture coverage."
-                : ""),
+                : withheld
+                  ? "."
+                  : "") +
+              leftOut(withheld, 0),
             "info",
           );
         } else if (action === "import") {
@@ -990,10 +1005,12 @@ export function registerTaskHistory(
             record(data) && data.format === "pi-bookie-history-archive"
               ? await importHistoryArchive(store, data)
               : await importTaskBundle(store, data);
+          const { files, notes } = receipt.leftOut;
           ctx.ui.notify(
             "Historical archive " +
               receipt.bundleId +
-              " available. Current selection retained.",
+              " available. Current selection retained." +
+              leftOut(files, notes),
             "info",
           );
         } else if (action === "archive") {

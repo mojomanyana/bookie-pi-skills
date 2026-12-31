@@ -378,6 +378,22 @@ function withhold(bundle: TaskBundle): TaskBundle {
   return { ...rest, bundleId: sha(JSON.stringify(rest)) };
 }
 
+/** How many files are only named in these bundles, because their content seems to hold a password or a key. */
+export function withheldFiles(bundles: readonly TaskBundle[]): number {
+  const paths = new Set<string>();
+  for (const bundle of bundles) {
+    const withheld = new Set<string | undefined>(
+      bundle.blobs.filter((b) => "withheld" in b).map((b) => b.sha256),
+    );
+    for (const { checkpoints } of [bundle, ...bundle.subtasks])
+      for (const { path, digest } of checkpoints.flatMap(
+        (c) => c.manifest.entries,
+      ))
+        if (withheld.has(digest)) paths.add(path);
+  }
+  return paths.size;
+}
+
 /** Export only the selected task and its referenced file bytes. No repository paths,
  * Git ancestors, runtime credentials or restore instructions enter the archive. */
 export async function exportTaskBundle(
@@ -477,7 +493,12 @@ export async function importTaskBundle(store: TaskHistory, input: unknown) {
     JSON.stringify(bundle),
     facts,
   );
-  return { bundleId: bundle.bundleId, taskId: bundle.taskId, duplicate };
+  return {
+    bundleId: bundle.bundleId,
+    taskId: bundle.taskId,
+    duplicate,
+    leftOut: { files: withheldFiles([bundle]), notes: 0 },
+  };
 }
 
 export async function readImportedTaskBundle(
@@ -742,7 +763,8 @@ export async function exportHistoryArchive(
 }
 export async function importHistoryArchive(store: TaskHistory, input: unknown) {
   await store.assertCurrent();
-  const archive = withholdFromArchive(historicalArchive(input));
+  const whole = historicalArchive(input);
+  const archive = withholdFromArchive(whole);
   const duplicate = await store.retainImport(
     archive.projectId,
     archive.selectedTaskId,
@@ -754,6 +776,10 @@ export async function importHistoryArchive(store: TaskHistory, input: unknown) {
     bundleId: archive.archiveId,
     taskId: archive.selectedTaskId,
     duplicate,
+    leftOut: {
+      files: withheldFiles(archive.bundles),
+      notes: whole.memory.records.length - archive.memory.records.length,
+    },
   };
 }
 export async function readImportedHistoryArchive(

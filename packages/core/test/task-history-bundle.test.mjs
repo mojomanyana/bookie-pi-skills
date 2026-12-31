@@ -278,6 +278,7 @@ test("a file or a note that looks like a key only now is left out, and the rest 
   const old = complete(all, secret, [note(2, secret)]);
   const receipt = await importHistoryArchive(to.store, old);
   assert.equal(receipt.duplicate, false);
+  assert.deepEqual(receipt.leftOut, { files: 1, notes: 1 });
   assert.equal((await importHistoryArchive(to.store, old)).duplicate, true);
   const saved = await to.store.readImport(receipt.bundleId);
   assert.equal(saved.includes("pineapple"), false);
@@ -286,6 +287,7 @@ test("a file or a note that looks like a key only now is left out, and the rest 
   assert.deepEqual(read, all);
   const oldBundle = old.bundles[0];
   const second = await importTaskBundle(to.store, oldBundle);
+  assert.deepEqual(second.leftOut, { files: 1, notes: 0 });
   assert.deepEqual(
     await readImportedTaskBundle(to.store, second.bundleId),
     single,
@@ -416,6 +418,7 @@ test("years of work fit one archive: many tasks, events, file versions and long 
     JSON.parse(JSON.stringify(archive)),
   );
   assert.equal(receipt.duplicate, false);
+  assert.deepEqual(receipt.leftOut, { files: 0, notes: 0 });
   const again = await readImportedHistoryArchive(to.store, archive.archiveId);
   assert.equal(again.memory.records.length, 1_200);
   assert.ok(Buffer.byteLength(JSON.stringify(again)) > 32 * 1024 * 1024);

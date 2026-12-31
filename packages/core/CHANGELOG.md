@@ -27,7 +27,7 @@
 ### Task history and links
 
 - One archive holds 256 MiB, 5,000 tasks and 500,000 entries.
-- A file or a note that seems to hold a key no longer stops an archive, neither when it is exported nor when it is imported or read. Only that one is left out: a file stays in the list with its name, size and digest and is marked `withheld` instead of its `data`; for a note `memory.limited` is set. Archives of earlier versions can be read. An earlier version refuses an archive with a file marked in this way.
+- A file or a note that seems to hold a key no longer stops an archive, neither when it is exported nor when it is imported or read. Only that one is left out: a file stays in the list with its name, size and digest and is marked `withheld` instead of its `data`; for a note `memory.limited` is set. An import returns the number of both in `leftOut`, and `withheldFiles` counts the files of an archive. Archives of earlier versions can be read. An earlier version refuses an archive with a file marked in this way.
 - A full list of producer references makes room by forgetting the oldest ones that no note names and no control uses.
 
 Existing vaults and task histories need no migration.
