@@ -94,10 +94,10 @@ async function readMemoryInventory(
       },
     },
     {
+      currentOnly: true,
       maxResults: 12,
       maxExcerptBytes: 1024,
       maxTotalTextBytes: 16 * 1024,
-      maxTotalConceptBytes: 16 * 1024 * 1024,
       include: (record) => {
         if (!access.allows(record)) return false;
         // Core calls this for each visible matching concept before top-K, so an

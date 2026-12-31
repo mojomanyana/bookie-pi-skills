@@ -45,6 +45,20 @@ export class WrongRecallVault extends Error {
     super(WrongRecallVault.detail);
   }
 }
+/**
+ * What one look at the conversation has already checked. Many results stand under the same permission or are parts of
+ * one text, and each check looks at every file of the store: once for all of them is enough.
+ */
+export type SharedChecks = Map<unknown, Promise<void>>;
+export function checkOnce(
+  shared: SharedChecks | undefined,
+  subject: unknown,
+  check: () => Promise<void>,
+): Promise<void> {
+  const done = shared?.get(subject) ?? check();
+  shared?.set(subject, done);
+  return done;
+}
 export const MUTATION_WITHHELD =
   "Bookie local state may have changed; protected output withheld. Inspect locally before retrying.";
 async function destination(ctx: ExtensionContext) {
@@ -275,7 +289,10 @@ export function createDisclosureAuthority(
           "Use /bookie-context, /bookie-context producer, or /bookie-context off.",
         );
       const revision = epoch,
-        root = await ctx.ui.input("Bookie vault directory", ctx.cwd);
+        root = await ctx.ui.input(
+          "Bookie vault directory (the folder that contains projects/)",
+          ctx.cwd,
+        );
       if (!root) return;
       const projectPath = await ctx.ui.input(
         "Bookie Project path",
@@ -397,7 +414,6 @@ export function createDisclosureAuthority(
             });
           }
           assertOwner();
-          await project.vault.assertCurrent();
           const scope = await inspectRecallScope(
             project.vault.root,
             project.scope.project,
@@ -434,7 +450,6 @@ export function createDisclosureAuthority(
         if (now.controlsRevision !== controls.controlsRevision)
           throw Error(DISCLOSURE_WITHHELD);
       };
-      await assertCurrent();
       return {
         root: project.vault.root,
         scope: project.scope,
@@ -508,8 +523,8 @@ export function createDisclosureAuthority(
           return selected.bodyScopes.get(producerScopeKey(record));
         },
         allows,
-        async assertCurrent() {
-          await check(selected, ctx);
+        async assertCurrent(shared?: SharedChecks) {
+          await checkOnce(shared, selected, () => check(selected, ctx));
           const now = await readRecallState(root);
           if (
             identity(now) !== revision ||

@@ -12,8 +12,10 @@ import {
 } from "./task-history.js";
 
 const maxFileBytes = 1024 * 1024;
-const maxBytes = 4 * maxFileBytes;
+/** All of them are saved before and after each command that Pi runs. */
 const maxFiles = 32;
+/** So many retained files are read by one Git process. */
+const blobsAtOnce = 64;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const object = /^[0-9a-f]{40}(?:[a-f0-9]{24})?$/u;
 const digest = /^[0-9a-f]{64}$/u;
@@ -39,6 +41,17 @@ export function validTaskFileSet(value: unknown): value is string[] {
     new Set(value).size === value.length
   );
 }
+/** Like validTaskFileSet, but says in plain words what is wrong with the list. */
+export function assertTaskFileSet(paths: readonly string[]): void {
+  if (paths.length > maxFiles)
+    throw Error(
+      `This list has ${paths.length} files; a task tracks at most ${maxFiles}, because they are all saved before and after each command. Nothing was changed. Shorten the list, or use /bookie-task auto-files: it saves every normal source file that Pi edits, without a list.`,
+    );
+  if (!validTaskFileSet(paths))
+    throw Error(
+      "Choose distinct relative files; protected names and parent paths are excluded. Nothing was changed.",
+    );
+}
 export async function captureTaskFiles(
   workspace: string,
   selected: string[],
@@ -61,7 +74,6 @@ export async function captureTaskFiles(
       current.ctimeNs,
     ].join(":");
   };
-  let total = 0;
   for (const name of [...selected].sort()) {
     await guard();
     const path = resolve(root, ...name.split("/"));
@@ -80,8 +92,6 @@ export async function captureTaskFiles(
         entries.push({ path: name, status: "excluded" });
         continue;
       }
-      if (total + Number(stat.size) > maxBytes)
-        throw Error("The selected file set exceeds the checkpoint size limit.");
       const handle = await open(
         path,
         constants.O_RDONLY |
@@ -131,7 +141,6 @@ export async function captureTaskFiles(
         continue;
       }
       const sha = hashBytes(bytes);
-      total += bytes.length;
       signatures.set(path, before);
       blobs.set(sha, bytes);
       entries.push({
@@ -284,19 +293,42 @@ export async function readTaskBlob(
   tree: string,
   sha: string,
 ): Promise<Uint8Array> {
-  if (!object.test(tree) || !digest.test(sha))
+  return (await readTaskBlobs(store, new Map([[sha, tree]]))).get(sha)!;
+}
+/** The same for many files: each digest with the tree that holds it. */
+export async function readTaskBlobs(
+  store: TaskHistory,
+  wanted: ReadonlyMap<string, string>,
+): Promise<Map<string, Uint8Array>> {
+  const found = new Map<string, Uint8Array>();
+  const refs = [...wanted];
+  if (refs.some(([sha, tree]) => !object.test(tree) || !digest.test(sha)))
     throw Error("Invalid task artifact reference.");
+  if (!refs.length) return found;
   const args = await privateRepo(store, false);
-  const value = await git(
-    store,
-    [...args, "cat-file", "blob", tree + ":" + sha],
-    undefined,
-    maxFileBytes + 1,
-  );
+  while (refs.length) {
+    const part = refs.splice(0, blobsAtOnce);
+    const answer = await git(
+      store,
+      [...args, "cat-file", "--batch"],
+      Buffer.from(part.map(([sha, tree]) => `${tree}:${sha}\n`).join("")),
+      part.length * (maxFileBytes + 256),
+    );
+    // For each file one line with its kind and size, then its bytes and a line break.
+    let at = 0;
+    for (const [sha] of part) {
+      const start = answer.indexOf(10, at) + 1;
+      const head = answer.toString("latin1", at, start);
+      const size = Number(/ blob (\d+)\n$/u.exec(head)?.[1] ?? NaN);
+      const bytes = answer.subarray(start, start + size);
+      if (bytes.length !== size || hashBytes(bytes) !== sha)
+        throw Error("Retained task artifact digest differs.");
+      found.set(sha, bytes);
+      at = start + size + 1;
+    }
+  }
   await store.assertCurrent();
-  if (hashBytes(value) !== sha)
-    throw Error("Retained task artifact digest differs.");
-  return value;
+  return found;
 }
 async function publishNextCheckpoint(store: TaskHistory): Promise<boolean> {
   const row = await store.pending();

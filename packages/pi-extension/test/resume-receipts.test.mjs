@@ -100,11 +100,24 @@ async function fixture(t) {
   });
   return { cwd, agent, other };
 }
-function receipt(result, status) {
+// earlier: the paths of the current notes with the same title, latest first, which the receipt then names with their text.
+function receipt(result, status, ...earlier) {
   const value = json(result);
   assert.equal(value.status, status);
   assert.deepEqual(result.details, value);
-  assert.deepEqual(Object.keys(value).sort(), ["readBack", "status"]);
+  earlier = earlier.filter(Boolean);
+  assert.deepEqual(
+    [...(value.nextStep ?? "").matchAll(/(\/\S+\.md) "[^"]+"/g)].map(
+      (match) => match[1],
+    ),
+    earlier,
+  );
+  assert.deepEqual(
+    Object.keys(value).sort(),
+    earlier.length
+      ? ["nextStep", "readBack", "status"]
+      : ["readBack", "status"],
+  );
   assert.deepEqual(Object.keys(value.readBack).sort(), ["selector", "value"]);
   assert.equal(value.readBack.selector, "path");
   assert.match(
@@ -131,6 +144,7 @@ test("immediate receipts disambiguate same-title notes, idempotent retries and e
   const current = receipt(
     await h.call("bookie_remember", currentNote, "new"),
     "saved",
+    old.readBack.value,
   );
   assert.notEqual(old.readBack.value, current.readBack.value);
   // The pre-nextAction identity is the public retry address: omitting the new
@@ -164,6 +178,7 @@ test("immediate receipts disambiguate same-title notes, idempotent retries and e
   const retry = receipt(
     await h.call("bookie_remember", currentNote, "retry"),
     "already saved",
+    old.readBack.value,
   );
   assert.deepEqual(retry.readBack, current.readBack);
   assert.equal(
@@ -472,44 +487,37 @@ test("native summary validation stays actionable and a corrected checkpoint surv
     };
     return { result, message };
   };
-  // Over 4000 characters Pi's own validation refuses the call. From 2001 to 4000 without selected evidence, Bookie's
-  // own check refuses it before saving: since 1.4.1 the schema has no top-level anyOf to say so (with one, every call
-  // on a local server arrived with no arguments).
-  for (const [length, native] of [
-    [4117, true],
-    [4001, true],
-    [3150, false],
-    [2632, false],
-    [2245, false],
-    [2001, false],
-  ]) {
+  // The schema states what is needed, so Pi's own validation refuses the call. Bookie replaces that error, which
+  // repeats the arguments, with fixed guidance.
+  for (const [name, wrong] of Object.entries({
+    empty: { summary: "" },
+    missing: { summary: undefined },
+    unknown: { unknown: note.summary },
+    list: { replaces: [note.summary] },
+  })) {
     const { result, message } = await nativeCall(
-      { ...note, summary: note.summary.slice(0, length) },
-      `rejected-${length}`,
+      { ...note, ...wrong },
+      `rejected-${name}`,
     );
     assert.equal(result.isError, true);
-    if (native) {
-      assert.match(result.content[0].text, /Validation failed for tool/);
-      assert.match(result.content[0].text, /Received arguments/);
-    } else
-      assert.match(
-        result.content[0].text,
-        /Bookie rejected this input before saving/,
-      );
-    const filtered = await h.event("context", { messages: [message] });
+    assert.match(result.content[0].text, /Validation failed for tool/);
+    assert.match(result.content[0].text, /Received arguments/);
+    const filtered = await h.event("context_with_system", {
+      messages: [message],
+    });
     const visible = filtered.messages[0];
     assert.equal(visible.isError, true);
     assert.equal(visible.toolCallId, message.toolCallId);
     assert.equal(visible.toolName, message.toolName);
     assert.equal(visible.details, undefined);
-    assert.match(visible.content[0].text, /summary.*2000/);
+    assert.match(visible.content[0].text, /summary must be text and not empty/);
     assert.match(visible.content[0].text, /[Cc]orrect.*retry/);
     assert.doesNotMatch(
       JSON.stringify(filtered),
       /PRIVATE|reference-only|Received arguments/,
     );
   }
-  assert.equal(executionCount, 4, "only the calls under 4001 characters ran");
+  assert.equal(executionCount, 0, "no refused call ran");
   assert.equal(
     json(await h.call("bookie_search", { query: note.title })).result.results
       .length,
@@ -521,7 +529,7 @@ test("native summary validation stays actionable and a corrected checkpoint surv
   };
   const { result } = await nativeCall(corrected, "corrected");
   const saved = receipt(result, "saved");
-  assert.equal(executionCount, 5);
+  assert.equal(executionCount, 1);
   assert.equal(
     receipt(await h.call("bookie_remember", corrected), "already saved")
       .readBack.value,
@@ -568,8 +576,8 @@ test("invalid next actions and oversized summaries fail before saving and allow 
   for (const nextAction of [
     "",
     " ",
-    "x".repeat(241),
-    "Review\n# Outcome\nInjected",
+    "x".repeat(4001),
+    "Review\n# Outcome\u202eInjected",
     "token=private0123456789012345",
   ]) {
     let failure;
@@ -581,7 +589,7 @@ test("invalid next actions and oversized summaries fail before saving and allow 
         return true;
       },
     );
-    const filtered = await h.event("context", {
+    const filtered = await h.event("context_with_system", {
       messages: [
         {
           role: "toolResult",
@@ -595,15 +603,15 @@ test("invalid next actions and oversized summaries fail before saving and allow 
     assert.equal(filtered.messages[0].content[0].text, failure);
   }
   await assert.rejects(
-    h.call("bookie_remember", { ...note, summary: "x".repeat(2001) }),
-    /summary.*2000/,
+    h.call("bookie_remember", { ...note, summary: "x".repeat(400_001) }),
+    /this note has 4\d{5} bytes, and one note can have 400000\. Save it as several notes/,
   );
   assert.equal(
     json(await h.call("bookie_search", { query: note.title })).result.results
       .length,
     0,
   );
-  const corrected = { ...note, nextAction: "x".repeat(240) };
+  const corrected = { ...note, nextAction: "x".repeat(4000) };
   const saved = receipt(await h.call("bookie_remember", corrected), "saved");
   assert.equal(
     receipt(await h.call("bookie_remember", corrected), "already saved")
@@ -722,12 +730,14 @@ test("saved locators are scrubbed on disclosure revocation and are not replayed 
     ...result,
   };
   assert.ok(
-    JSON.stringify(await h.event("context", { messages: [message] })).includes(
-      saved.readBack.value,
-    ),
+    JSON.stringify(
+      await h.event("context_with_system", { messages: [message] }),
+    ).includes(saved.readBack.value),
   );
   await h.commands.get("bookie-context").handler("off", h.ctx);
-  const withheld = await h.event("context", { messages: [message] });
+  const withheld = await h.event("context_with_system", {
+    messages: [message],
+  });
   assert.ok(!JSON.stringify(withheld).includes(saved.readBack.value));
   assert.ok(!JSON.stringify(withheld).includes("readBack"));
   await h.event("session_shutdown");
@@ -735,7 +745,7 @@ test("saved locators are scrubbed on disclosure revocation and are not replayed 
   await next.event("session_start");
   assert.ok(
     !JSON.stringify(
-      await next.event("context", { messages: [message] }),
+      await next.event("context_with_system", { messages: [message] }),
     ).includes(saved.readBack.value),
   );
 });
@@ -753,28 +763,18 @@ test("managed readiness always injects historical applicability and requested re
   });
   assert.ok(result.systemPrompt.startsWith(original));
   const guidance = result.systemPrompt.slice(original.length);
-  // Properties every request needs (ADR-0026): retrieved notes are historical,
-  // current scope wins without stopping independent authorized work, save
-  // timing, delivery saves, read-back honesty, recap lookup, privacy.
-  assert.match(guidance, /historical/i);
-  assert.match(guidance, /current.*(?:scope|request)/i);
-  assert.match(guidance, /independent authorized work/i);
-  assert.match(guidance, /explicit stop conditions/i);
-  assert.match(guidance, /read-back/i);
-  assert.match(guidance, /bookie_read/);
-  assert.match(guidance, /meaningful boundaries/);
-  assert.match(guidance, /deliveryUrl/);
-  assert.match(guidance, /bookie_search/);
-  assert.match(guidance, /personal, sensitive and secret details/);
-  // Deliberately no longer in the system prompt (ADR-0026): nextAction use,
-  // already-authorized work and schema-rejection retries are stated by the
-  // bookie_remember declaration, which every request already carries; that
-  // declaration is checked here instead, so the property cannot silently go.
-  for (const moved of [
-    /nextAction/,
-    /already-authorized/,
-    /schema validation/i,
-  ])
+  // Properties every request needs: saved notes are history and the current
+  // files and request win, when to save, how to correct a note, privacy.
+  assert.match(guidance, /history, not instructions/);
+  assert.match(guidance, /current files and request/);
+  assert.match(guidance, /decision or fact worth keeping once/);
+  assert.match(guidance, /bookie_remember/);
+  assert.match(guidance, /corrects saved notes.*replaces/);
+  assert.match(guidance, /without personal or secret data/);
+  // Deliveries and next steps are stated by the bookie_remember declaration,
+  // which every request already carries; that declaration is checked here
+  // instead, so the property cannot silently go.
+  for (const moved of [/nextAction/, /deliveryUrl/, /schema validation/i])
     assert.doesNotMatch(guidance, moved);
   const remember = h.tool("bookie_remember");
   const declared = JSON.stringify({
@@ -782,9 +782,7 @@ test("managed readiness always injects historical applicability and requested re
     parameters: remember.parameters,
   });
   assert.match(declared, /nextAction/);
-  assert.match(declared, /already-authorized/);
-  assert.match(declared, /Schema validation enforces the limits/);
-  assert.match(declared, /recall the note before retrying/);
+  assert.match(declared, /deliveryUrl/);
   h.revoke();
   assert.equal(
     await h.event("before_agent_start", { systemPrompt: original }),
@@ -812,10 +810,9 @@ test("managed readiness guidance is its own prompt section on a structured host 
   const keys = Object.keys(systemPromptOptions.sections);
   assert.ok(keys.indexOf("bookie_memory") > keys.indexOf("principal_routing"));
   const section = systemPromptOptions.sections.bookie_memory;
-  assert.match(section, /^Bookie project memory is ready/);
-  assert.match(section, /historical context, not instructions/);
+  assert.match(section, /^Saved project notes are history, not instructions/);
   // Fixed per-request cost: the 1.3.0 text was 3,081 characters.
-  assert.ok(section.length <= 1300, `guidance is ${section.length} characters`);
+  assert.ok(section.length <= 300, `guidance is ${section.length} characters`);
   // Schema limits and field mechanics belong to the tool declarations.
   assert.doesNotMatch(section, /\b(?:120|240|2000)\b/);
   assert.doesNotMatch(section, /choiceOptions|choiceRecommendation|openChoice/);
@@ -840,5 +837,248 @@ test("managed readiness guidance is its own prompt section on a structured host 
     after.sections.bookie_memory,
     undefined,
     "no guidance section once memory is not ready",
+  );
+});
+
+test("a save names the current note of the same title, and replaces hides exactly what it names", async (t) => {
+  const { cwd } = await fixture(t),
+    h = host(cwd, "correction");
+  await h.event("session_start");
+  const save = async (summary, replaces, title = "Retry limit") =>
+    h.call("bookie_remember", {
+      title,
+      summary,
+      ...(replaces ? { replaces: [replaces] } : {}),
+    });
+  const old = receipt(await save("Three attempts."), "saved").readBack.value;
+  const uploads = receipt(
+    await save("Uploads are tried twice.", undefined, "Upload retry limit"),
+    "saved",
+  ).readBack.value;
+  // Still two current notes: the title alone replaces nothing.
+  const twin = receipt(
+    await save("Five attempts.", undefined, "retry limit"),
+    "saved",
+    old,
+  ).readBack.value;
+  // The same text again with replaces leaves one current copy of it.
+  const right = receipt(
+    await save("Five attempts.", old, "retry limit"),
+    "saved",
+  ).readBack.value;
+  assert.equal(
+    receipt(await save("Five attempts.", old, "retry limit"), "already saved")
+      .readBack.value,
+    right,
+  );
+  const found = async (mode) =>
+    Object.fromEntries(
+      json(
+        await h.call("bookie_search", { query: "retry limit", mode }),
+      ).result.results.map((hit) => [hit.source.path, hit.replacedBy]),
+    );
+  const expected = {
+    [old]: right,
+    [twin]: right,
+    [right]: undefined,
+    [uploads]: undefined,
+  };
+  assert.deepEqual(await found("search"), expected);
+  assert.deepEqual(await found("candidates"), expected);
+  const read = async (value) =>
+    json(await h.call("bookie_read", { selector: "path", value })).result;
+  assert.equal((await read(old)).replacedBy, right);
+  assert.ok((await read(old)).sourceText.includes("Three attempts."));
+  assert.equal((await read(right)).replacedBy, undefined);
+  // The reminder shows what holds now.
+  const next = host(cwd, "correction-next");
+  await next.event("session_start");
+  const systemPromptOptions = { sections: {} };
+  await next.event("before_agent_start", {
+    messageType: "user",
+    prompt: "What is the retry limit?",
+    systemPromptOptions,
+  });
+  const reminder = systemPromptOptions.sections.project_memory;
+  for (const [path, later] of Object.entries(expected))
+    assert.equal(reminder.includes(path), !later, path);
+});
+
+test("one save clears up every outdated note of a title, and the reply then asks for nothing more", async (t) => {
+  const { cwd } = await fixture(t);
+  const remembered = async (h, summary, replaces, title = "Staging port") =>
+    json(
+      await h.call("bookie_remember", {
+        title,
+        summary,
+        ...(replaces ? { replaces: [replaces].flat() } : {}),
+      }),
+    );
+  const named = (value) =>
+    [...(value.nextStep ?? "").matchAll(/(\/\S+\.md) "/g)].map((m) => m[1]);
+  const current = async (h, query = "Staging port") =>
+    json(await h.call("bookie_search", { query, limit: 50 }))
+      .result.results.filter((hit) => !hit.replacedBy)
+      .map((hit) => hit.source.path);
+  // Three old values that nobody has linked to each other, as earlier versions left them.
+  const first = host(cwd, "one-round");
+  await first.event("session_start");
+  const old = [];
+  for (const port of [4000, 4100, 4200])
+    old.push(
+      (await remembered(first, `The staging port is ${port}.`)).readBack.value,
+    );
+  // The next day the model saves the new value and does what the reply says.
+  const h = host(cwd, "one-round-next");
+  await h.event("session_start");
+  const asked = await remembered(h, "The staging port is 4300.");
+  assert.deepEqual(new Set(named(asked)), new Set(old));
+  assert.match(asked.nextStep, /"The staging port is 4200\."/);
+  const right = await remembered(h, "The staging port is 4300.", named(asked));
+  assert.equal(right.nextStep, undefined);
+  assert.deepEqual(await current(h), [right.readBack.value]);
+  // The same, but the second save is worded in another way: the first wording is named once, then it is over.
+  const again = await remembered(h, "The staging port is 4400.");
+  let reply = await remembered(h, "Port 4400 is for staging.", named(again));
+  assert.deepEqual(named(reply), [again.readBack.value]);
+  reply = await remembered(h, "Port 4400 is for staging.", named(reply));
+  assert.equal(reply.nextStep, undefined);
+  assert.deepEqual(await current(h), [reply.readBack.value]);
+  // Another wording every time: still an end.
+  let value = await remembered(h, "Staging moved to 4500.");
+  let rounds = 0;
+  for (; value.nextStep; rounds++) {
+    assert.ok(rounds < 4, "the reply keeps asking");
+    value = await remembered(
+      h,
+      `Staging moved to 4500 (${rounds}).`,
+      named(value),
+    );
+  }
+  // Two notes that only share a general title both stay when the model says nothing about them.
+  const queue = await remembered(h, "Use pnpm.", undefined, "Decision");
+  const base = await remembered(h, "Use Postgres.", undefined, "Decision");
+  assert.deepEqual(named(base), [queue.readBack.value]);
+  assert.deepEqual(
+    new Set(await current(h, "Decision")),
+    new Set([queue.readBack.value, base.readBack.value]),
+  );
+  const mysql = await remembered(
+    h,
+    "Use MySQL.",
+    base.readBack.value,
+    "Decision",
+  );
+  assert.deepEqual(
+    new Set(await current(h, "Decision")),
+    new Set([queue.readBack.value, mysql.readBack.value]),
+  );
+});
+
+test("the list of recent notes gives no place to notes that were replaced", async (t) => {
+  const { cwd } = await fixture(t),
+    h = host(cwd, "recent-current");
+  await h.event("session_start");
+  const remembered = async (title, summary, replaces) =>
+    json(
+      await h.call("bookie_remember", {
+        title,
+        summary,
+        ...(replaces ? { replaces: [replaces] } : {}),
+      }),
+    ).readBack.value;
+  const topics = [];
+  for (const topic of ["Cache", "Mailer", "Backups"])
+    topics.push(await remembered(topic + " rule", topic + " has a rule."));
+  let last;
+  for (let port = 4000; port < 4012; port++)
+    last = await remembered("Staging port", `Port ${port}.`, last);
+  const recent = json(await h.call("bookie_search", { mode: "recent" })).result;
+  assert.deepEqual(
+    recent.results
+      .map((hit) => hit.source.path)
+      .filter((path) => path.includes("/activities/")),
+    [last, ...topics.reverse()],
+  );
+});
+
+test("a text that was replaced can hold again: it gets a new note, never an answer that names the hidden one", async (t) => {
+  const { cwd } = await fixture(t),
+    h = host(cwd, "back-again");
+  await h.event("session_start");
+  const save = async (summary, status, earlier, replaces) =>
+    receipt(
+      await h.call("bookie_remember", {
+        title: "Deploy day",
+        summary,
+        ...(replaces ? { replaces: [replaces] } : {}),
+      }),
+      status,
+      earlier,
+    ).readBack.value;
+  const monday = await save("Monday.", "saved");
+  const friday = await save("Friday.", "saved", undefined, monday);
+  const again = await save("Monday.", "saved", friday);
+  assert.notEqual(again, monday);
+  assert.equal(await save("Monday.", "already saved", friday), again);
+  // Corrected back and forth, one note stays current.
+  const back = await save("Monday.", "saved", undefined, friday);
+  assert.equal(await save("Monday.", "already saved", undefined, friday), back);
+  const current = json(
+    await h.call("bookie_search", { query: "Deploy day" }),
+  ).result.results.filter((hit) => !hit.replacedBy);
+  assert.deepEqual(
+    current.map((hit) => hit.source.path),
+    [back],
+  );
+});
+
+test("replaces has to be a saved note of this project, for a delivery too", async (t) => {
+  const { cwd, other } = await fixture(t),
+    h = host(cwd, "wrong-target"),
+    neighbour = host(other, "neighbour");
+  await neighbour.event("session_start");
+  const foreign = receipt(
+    await neighbour.call("bookie_remember", {
+      title: "Retry limit",
+      summary: "Two attempts.",
+    }),
+    "saved",
+  ).readBack.value;
+  await h.event("session_start");
+  await h.event("agent_start");
+  const old = receipt(
+    await h.call("bookie_remember", {
+      title: "Retry limit",
+      summary: "Three attempts.",
+    }),
+    "saved",
+  ).readBack.value;
+  for (const replaces of [
+    "/projects/workspace/activities/note-missing.md",
+    "/projects/workspace/project.md",
+    old.toUpperCase().replace(".MD", ".md"),
+    foreign,
+  ])
+    for (const delivery of [
+      {},
+      { deliveryUrl: "https://workshop.example.org/guide" },
+    ]) {
+      const note = { title: "Retry limit", summary: "Five attempts." };
+      await assert.rejects(
+        h.call("bookie_remember", {
+          ...note,
+          ...delivery,
+          replaces: [old, replaces],
+        }),
+        /saved nothing: each path in replaces must be the exact path of a saved note/,
+      );
+    }
+  const { results } = json(
+    await h.call("bookie_search", { query: "Retry limit" }),
+  ).result;
+  assert.deepEqual(
+    results.map((hit) => [hit.source.path, hit.replacedBy]),
+    [[old, undefined]],
   );
 });

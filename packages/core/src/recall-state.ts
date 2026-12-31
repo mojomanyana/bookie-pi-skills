@@ -1,6 +1,8 @@
 import { constants } from "node:fs";
-import { lstat, open, rename, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, open, realpath, rename, unlink } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { withRootMutationQueue } from "./concept-mutation-filesystem.js";
 import {
@@ -11,12 +13,15 @@ import { containsDetectedSecret } from "./vault-secret-detection.js";
 import {
   createPathTracker,
   readSafeBoundedFile,
+  sameFiles,
   verifyTrackedPaths,
+  type PathTracker,
 } from "./vault-filesystem.js";
 import { throwIfAborted } from "./vault-cancellation.js";
+import { validationLimits } from "./vault-limits.js";
+import { scanVaultForQuery } from "./vault-query-scan.js";
 import { inspectConcept } from "./filesystem-query.js";
 import {
-  RECALL_SCAN_LIMITS,
   inspectRecallScope,
   readRecallManifest,
   recallFailure,
@@ -39,7 +44,10 @@ import type {
 export const RECALL_STATE_FILE = "bookie-recall.json";
 export const RECALL_MARKER_FILE = ".bookie-recall-initialized";
 const MAX_STATE_BYTES = 1_048_576;
+// Earlier versions refuse the whole memory of a project when there are more.
 const MAX_RECORDS = 1024;
+/** So many old references go at once when the list is full, because each time all notes are read. */
+const FORGOTTEN_AT_ONCE = 256;
 function keys(
   value: Record<string, unknown>,
   expected: readonly string[],
@@ -232,17 +240,17 @@ function controlsRevision(state: RecallState): `sha256:${string}` {
     ),
   );
 }
+type FoundState = RecallResult<{
+  revision: `sha256:${string}`;
+  controlsRevision: `sha256:${string}`;
+  state: RecallState;
+}>;
 async function readStateAt(
   root: string,
   vaultUid: string,
   options: RecallReadOptions,
-): Promise<
-  RecallResult<{
-    revision: `sha256:${string}`;
-    controlsRevision: `sha256:${string}`;
-    state: RecallState;
-  }>
-> {
+  tracker: PathTracker = createPathTracker(),
+): Promise<FoundState> {
   const { signal } = options;
   throwIfAborted(signal);
   try {
@@ -250,7 +258,6 @@ async function readStateAt(
       stateExists = await filePresent(root, RECALL_STATE_FILE);
     if (!markerExists && !stateExists) return recallFailure("not-configured");
     if (!markerExists || !stateExists) return recallFailure("invalid-state");
-    const tracker = createPathTracker();
     const marker = await readSafeBoundedFile(
       root,
       RECALL_MARKER_FILE,
@@ -294,20 +301,70 @@ async function readStateAt(
     return recallFailure("invalid-state");
   }
 }
+// Several steps of the clock that file times come from. One step is up to 16 ms long.
+const REST_MS = 50;
+// Kept like a scope (recall-scope.ts): only the last valid controls, never the caller's copy,
+// and every hit confirms all files and directories that were read for them. Two changes in one
+// step of the clock leave the same file times, so one look is not enough: two of them, 50 ms or
+// more apart, have to find the same files with the same text. The time between them is measured
+// here, because the clock of the file system may be a different one.
+let witnessedState:
+  | {
+      root: string;
+      trackers: PathTracker[];
+      found: FoundState;
+      since: number;
+      atRest: boolean;
+    }
+  | undefined;
 export async function readRecallState(
   root: string | URL,
   options: RecallReadOptions = {},
-): Promise<
-  RecallResult<{
-    revision: `sha256:${string}`;
-    controlsRevision: `sha256:${string}`;
-    state: RecallState;
-  }>
-> {
-  const loaded = await readRecallManifest(root, options);
-  return loaded.ok
-    ? readStateAt(loaded.root, loaded.manifest.vault.uid, options)
-    : loaded;
+): Promise<FoundState> {
+  const { signal } = options;
+  throwIfAborted(signal);
+  const kept = witnessedState;
+  if (kept?.atRest) {
+    try {
+      const path = resolve(root instanceof URL ? fileURLToPath(root) : root);
+      if ((await realpath(path)) === kept.root) {
+        const same = await Promise.all(
+          kept.trackers.map((tracker) => verifyTrackedPaths(tracker, signal)),
+        );
+        if (!same.includes(false)) return structuredClone(kept.found);
+      }
+    } catch {
+      throwIfAborted(signal);
+    }
+  }
+  const began = performance.now();
+  const trackers = [createPathTracker(), createPathTracker()];
+  const loaded = await readRecallManifest(root, options, trackers[0]);
+  if (!loaded.ok) return loaded;
+  const found = await readStateAt(
+    loaded.root,
+    loaded.manifest.vault.uid,
+    options,
+    trackers[1],
+  );
+  const unchanged =
+    kept?.root === loaded.root &&
+    isDeepStrictEqual(kept.found, found) &&
+    trackers.every((now, at) => {
+      const before = kept.trackers[at];
+      return before !== undefined && sameFiles(before, now);
+    });
+  const since = unchanged ? kept.since : performance.now();
+  witnessedState = found.ok
+    ? {
+        root: loaded.root,
+        trackers,
+        found: structuredClone(found),
+        since,
+        atRest: began - since >= REST_MS,
+      }
+    : undefined;
+  return found;
 }
 async function authority(options: RecallMutationOptions): Promise<boolean> {
   if (typeof options?.assertAuthority !== "function") return false;
@@ -348,13 +405,15 @@ async function removeTemporary(path: string): Promise<void> {
     if (!isObject(error) || error.code !== "ENOENT") throw error;
   }
 }
+const serializedState = (state: RecallState): Buffer =>
+  Buffer.from(JSON.stringify(state) + "\n");
 async function publishState(
   root: string,
   state: RecallState,
   options: RecallMutationOptions,
   verify: () => Promise<boolean>,
 ): Promise<RecallResult<{ revision: `sha256:${string}` }>> {
-  const bytes = Buffer.from(JSON.stringify(state) + "\n");
+  const bytes = serializedState(state);
   if (bytes.length > MAX_STATE_BYTES) return recallFailure("bounds");
   if (!(await authority(options))) return recallFailure("authority");
   throwIfAborted(options.signal);
@@ -507,7 +566,7 @@ export async function updateRecallControl(
           const concept = await inspectConcept(
             checked.scope.root,
             { uid: target.uid },
-            { ...RECALL_SCAN_LIMITS, maxContentBytes: 1, ...options },
+            { maxContentBytes: 1, ...options },
           );
           if (
             !concept.ok ||
@@ -529,7 +588,7 @@ export async function updateRecallControl(
           const concept = await inspectConcept(
             checked.scope.root,
             { path: replacement.path },
-            { ...RECALL_SCAN_LIMITS, maxContentBytes: 1, ...options },
+            { maxContentBytes: 1, ...options },
           );
           if (
             !concept.ok ||
@@ -587,6 +646,38 @@ export async function updateRecallControl(
     throwIfAborted(options.signal);
     return recallFailure("io");
   }
+}
+/**
+ * Makes room in a full list: the oldest references go, but none that a note names or that has a control. The results
+ * themselves stay where their producer keeps them.
+ */
+async function withRoom(
+  root: string,
+  state: RecallState,
+  options: RecallReadOptions,
+): Promise<RecallState> {
+  const { signal } = options;
+  const wanted = new Set<string>();
+  for (const { target } of state.controls)
+    if (target.kind === "producer") wanted.add(target.registrationId);
+  const scan = await scanVaultForQuery({
+    rootPath: root,
+    limits: validationLimits({}),
+    ...(signal === undefined ? {} : { signal }),
+    visit({ sourceBytes }) {
+      const text = Buffer.from(sourceBytes).toString("latin1");
+      for (const id of text.match(/sha256:[a-f0-9]{64}/gu) ?? [])
+        wanted.add(id);
+    },
+  });
+  if (!scan.complete) return state;
+  let forgotten = 0;
+  return {
+    ...state,
+    registrations: state.registrations.filter(
+      ({ id }) => wanted.has(id) || ++forgotten > FORGOTTEN_AT_ONCE,
+    ),
+  };
 }
 export async function registerProducerReference(
   root: string | URL,
@@ -699,14 +790,12 @@ export async function registerProducerReference(
           };
         if (current.revision !== captured.expectedRevision)
           return recallFailure("conflict");
-        if (current.state.registrations.length >= MAX_RECORDS)
-          return recallFailure("bounds");
-        const state: RecallState = {
-          ...current.state,
+        const extended = (before: RecallState): RecallState => ({
+          ...before,
           sequence: current.state.sequence + 1,
           previousRevision: current.revision,
           registrations: [
-            ...current.state.registrations,
+            ...before.registrations,
             {
               id: registrationId,
               project: checked.scope.project,
@@ -714,7 +803,17 @@ export async function registerProducerReference(
               sensitivity: captured.sensitivity,
             },
           ],
-        };
+        });
+        const tooMuch = (after: RecallState) =>
+          after.registrations.length > MAX_RECORDS ||
+          serializedState(after).length > MAX_STATE_BYTES;
+        let state = extended(current.state);
+        if (tooMuch(state)) {
+          state = extended(
+            await withRoom(checked.scope.root, current.state, options),
+          );
+          if (tooMuch(state)) return recallFailure("bounds");
+        }
         const published = await publishState(
           checked.scope.root,
           state,

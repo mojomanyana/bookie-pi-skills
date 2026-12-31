@@ -81,6 +81,19 @@ test("only explicit first-party bounded final-reply choices are accepted", () =>
     markedOpenChoice("Here is the guide.\n\n**Open choice:** " + choice),
     choice,
   );
+  assert.equal(
+    markedOpenChoice("Open choice: " + "x".repeat(4000)),
+    "x".repeat(4000),
+  );
+  // Behind a table that is too long for the parser.
+  assert.equal(
+    markedOpenChoice(
+      "| [a](https://example.org/a) |\n".repeat(3000) +
+        "\n**Open choice:** " +
+        choice,
+    ),
+    choice,
+  );
   for (const input of [
     "Should I continue?",
     "Example: Open choice: Choose X.",
@@ -88,7 +101,7 @@ test("only explicit first-party bounded final-reply choices are accepted", () =>
     "```\nOpen choice: Choose X.\n```",
     "`Open choice: Choose X.`",
     "Open choice: none",
-    "Open choice: " + "x".repeat(241),
+    "Open choice: " + "x".repeat(4001),
     "Open choice: First?\n\nOpen choice: Second?",
     "Open choice: Choose X.\u001b[2J",
   ])

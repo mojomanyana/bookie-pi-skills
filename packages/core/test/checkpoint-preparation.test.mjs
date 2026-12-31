@@ -257,19 +257,19 @@ test("checkpoint preparation enforces required sections, bounds, and cancellatio
     ok: false,
     reason: "input",
   });
-  assert.deepEqual(
-    await prepareCheckpoint(
-      vault,
-      request({
-        fragments: Array.from({ length: 129 }, (_, index) => ({
-          section: sections[index % sections.length],
-          sensitivity: "public",
-          text: `Fragment ${index}`,
-        })),
-      }),
-    ),
-    { ok: false, reason: "bounds" },
+  // Only the text counts, not into how many pieces it is cut.
+  const pieces = await prepareCheckpoint(
+    vault,
+    request({
+      fragments: Array.from({ length: 24_000 }, (_, index) => ({
+        section: sections[index % sections.length],
+        sensitivity: "public",
+        text: `Piece ${index}`,
+      })),
+    }),
   );
+  assert.equal(pieces.ok, true, pieces.reason);
+  assert.match(pieces.preview.bodyText, /Piece 23999/u);
   const base = await prepareCheckpoint(vault, request());
   assert.equal(base.ok, true);
   const originalOutcome = request().fragments[0].text;
@@ -291,6 +291,7 @@ test("checkpoint preparation enforces required sections, bounds, and cancellatio
   assert.deepEqual(await prepareCheckpoint(vault, over), {
     ok: false,
     reason: "bounds",
+    bytes: MAX_CHECKPOINT_PREVIEW_BYTES + 1,
   });
 
   const controller = new AbortController();

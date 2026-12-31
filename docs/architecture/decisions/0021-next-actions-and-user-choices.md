@@ -11,7 +11,7 @@ Reserve `openChoice` for a concrete unresolved decision the user still owns. Alr
 
 Bookie does not classify or delete question text heuristically, infer that an old question was answered, or manufacture a user answer. A caller that explicitly supplies a mistaken `openChoice` can still create one. Tool descriptions and always-injected continuity guidance make the distinction at the authoring boundary. Local tests establish storage and presentation mechanics, not guaranteed model compliance.
 
-`nextAction` has at most 240 characters, excludes control characters and detected secrets, and is included in the content identity only when present. Existing calls without it retain their identities and retry behavior. Pending resource deliveries preserve it when the final reply supplies a different explicit open choice. Same-title notes and prior records remain untouched.
+`nextAction` is one line, excludes control characters and detected secrets, and is included in the content identity only when present. Existing calls without it retain their identities and retry behavior. Pending resource deliveries preserve it when the final reply supplies a different explicit open choice. Same-title notes and prior records remain untouched.
 
 Authoring guidance exposes title/summary/line limits. A rejected input that never reached publication can be corrected directly. A save with uncertain or withheld confirmation still requires inspection before retry; guidance must not turn that distinct case into permission to duplicate a write.
 

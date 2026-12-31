@@ -180,7 +180,9 @@ test("extension registers the BK-013 read-only tool contracts", () => {
   for (const tool of tools) {
     assert.equal(tool.parameters.additionalProperties, false);
     assert.match(tool.description, /untrusted|validation/iu);
-    assert.match(tool.description, /50KB|bounded/u);
+    // These two answer with a short receipt, and say themselves when a text is too long.
+    if (!["bookie_remember", "bookie_context_prepare"].includes(tool.name))
+      assert.match(tool.description, /50KB|bounded|nextOffset/u, tool.name);
   }
   assert.deepEqual(
     toolNamed(tools, "bookie_read").parameters.properties.selector.enum,
@@ -252,6 +254,22 @@ test("read, local search, and validation call core with labelled results", async
   assert.match(validatePayload.result.status, /completed/);
   assert.equal(validatePayload.result.complete, true);
   assert.equal(validate.details.outputTruncated, false);
+});
+
+test("a vault with very many mistakes is still checked", async (t) => {
+  const vault = await temporaryVault(t);
+  const folder = join(vault, "projects/fixture/activities");
+  await mkdir(folder, { recursive: true });
+  for (let n = 0; n < 150; n++)
+    await writeFile(join(folder, `damaged-${n}.md`), "No front matter.\n");
+  const checked = await toolNamed(registeredTools(), "bookie_validate").execute(
+    "many-mistakes",
+    { vault },
+    undefined,
+    undefined,
+    context(repositoryRoot),
+  );
+  assert.match(JSON.parse(textResult(checked)).result.status, /completed/u);
 });
 
 test("tool output escapes terminal controls from untrusted concepts", async (t) => {
@@ -388,11 +406,11 @@ test("read failures throw and outputs disclose Pi-limit truncation", async (t) =
   assert.ok(Buffer.byteLength(output, "utf8") <= 50 * 1024);
   assert.match(output, /projects\/fixture\/tasks\/task\.md/u);
   assert.match(output, /# Task/u);
-  assert.match(output, /--- untrusted sourceText ---/u);
   assert.equal(output.includes("\u001b"), false);
   assert.match(output, /\\u001b/u);
-  assert.match(output, /\[Bookie output truncated:/u);
-  assert.equal(result.details.outputTruncated, true);
+  const part = JSON.parse(output).result;
+  assert.equal(part.sourceTruncated, true);
+  assert.match(part.nextStep, new RegExp(`offset ${part.nextOffset}`, "u"));
   assert.equal(result.details.mode, "filesystem");
 });
 
@@ -955,7 +973,7 @@ test("write rejects malformed and secret request files without publication", asy
   );
 
   const exact = join(parent, "exact-limit.json");
-  await writeFile(exact, `{${" ".repeat(1_999_998)}}`);
+  await writeFile(exact, `{${" ".repeat(7_999_998)}}`);
   await assert.rejects(
     write.execute(
       "exact-limit",
@@ -967,7 +985,7 @@ test("write rejects malformed and secret request files without publication", asy
     /Bookie write failed: MUTATION-PATH\./u,
   );
   const over = join(parent, "over-limit.json");
-  await writeFile(over, `{${" ".repeat(1_999_999)}}`);
+  await writeFile(over, `{${" ".repeat(7_999_999)}}`);
   await assert.rejects(
     write.execute(
       "over-limit",
@@ -976,7 +994,7 @@ test("write rejects malformed and secret request files without publication", asy
       undefined,
       context(repositoryRoot),
     ),
-    /Bookie write request file is invalid\./u,
+    /request file.*8000001 bytes.*8000000/u,
   );
 
   const secret = join(parent, "secret.json");
@@ -1008,7 +1026,7 @@ test("write rejects malformed and secret request files without publication", asy
       context(repositoryRoot),
     ),
     (error) => {
-      assert.equal(error.message, "Bookie write failed: WRITE-SECRET.");
+      assert.match(error.message, /^Bookie write failed: WRITE-SECRET\. /u);
       assert.equal(error.message.includes("do-not-persist"), false);
       return true;
     },
@@ -1410,12 +1428,12 @@ test("request reader enforces descriptor and fatal UTF-8 controls for checkpoint
   for (const [name, bytes, acceptedReader] of [
     [
       "exact",
-      `${valid}${" ".repeat(2_000_000 - Buffer.byteLength(valid))}`,
+      `${valid}${" ".repeat(8_000_000 - Buffer.byteLength(valid))}`,
       true,
     ],
     [
       "over",
-      `${valid}${" ".repeat(2_000_001 - Buffer.byteLength(valid))}`,
+      `${valid}${" ".repeat(8_000_001 - Buffer.byteLength(valid))}`,
       false,
     ],
     ["utf8", Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d]), false],
@@ -1442,7 +1460,9 @@ test("request reader enforces descriptor and fatal UTF-8 controls for checkpoint
           undefined,
           context(vault),
         ),
-        { message: "Bookie write request file is invalid." },
+        name === "over"
+          ? /request file.*8000001 bytes.*8000000/u
+          : { message: "Bookie write request file is invalid." },
       );
     }
     await assert.rejects(readFile(join(vault, request.path)), {
@@ -2087,12 +2107,12 @@ test("staged checkpoint remains reserved through its approval dialog", async (t)
   await allHandlers(extension, "session_shutdown")({}, context(repositoryRoot));
 });
 
-test("checkpoint rejects previews beyond Pi's line limit before staging", async (t) => {
+test("a checkpoint with more lines than Pi shows at once is staged whole", async (t) => {
   const vault = await temporaryVault(t);
   const parent = resolve(vault, "..");
-  const requestPath = join(parent, "too-many-lines.json");
+  const requestPath = join(parent, "many-lines.json");
   const request = checkpointRequest(
-    "projects/fixture/activities/too-many-lines.md",
+    "projects/fixture/activities/many-lines.md",
   );
   request.frontmatter.bookie.uid = "ACT-00000000000000000000000174";
   request.fragments = request.fragments.map((fragment) => ({
@@ -2102,26 +2122,9 @@ test("checkpoint rejects previews beyond Pi's line limit before staging", async 
   await writeFile(requestPath, JSON.stringify(request));
   const extension = registeredExtension();
   const checkpoint = toolNamed(extension.tools, "bookie_checkpoint");
-  await assert.rejects(
-    checkpoint.execute(
-      "too-many-lines",
-      { vault, requestPath, timing: "before-compaction" },
-      undefined,
-      undefined,
-      context(repositoryRoot),
-    ),
-    /Bookie checkpoint failed: bounds\./u,
-  );
-
-  const validPath = join(parent, "after-too-many-lines.json");
-  const valid = checkpointRequest(
-    "projects/fixture/activities/after-too-many-lines.md",
-  );
-  valid.frontmatter.bookie.uid = "ACT-00000000000000000000000175";
-  await writeFile(validPath, JSON.stringify(valid));
   const staged = await checkpoint.execute(
-    "after-too-many-lines",
-    { vault, requestPath: validPath, timing: "before-compaction" },
+    "many-lines",
+    { vault, requestPath, timing: "before-compaction" },
     undefined,
     undefined,
     context(repositoryRoot),
@@ -2350,7 +2353,10 @@ test("checkpoint secret failures are static and publish nothing", async (t) => {
       context(repositoryRoot),
     ),
     (error) => {
-      assert.equal(error.message, "Bookie checkpoint failed: secret-policy.");
+      assert.match(
+        error.message,
+        /^Bookie checkpoint failed: secret-policy\. /u,
+      );
       assert.equal(error.message.includes("must-not-leak"), false);
       return true;
     },
@@ -2437,7 +2443,7 @@ test("mutation feedback identifies caller fields without reflecting private valu
         r.frontmatter.bookie.state = "PRIVATE INVALID STATE";
         r.bodyText = "password=do-not-disclose-this-value";
       },
-      expected: /^Bookie write failed: WRITE-SECRET\.$/u,
+      expected: /^Bookie write failed: WRITE-SECRET\. .*without the value/u,
     },
   ];
   for (const c of cases)

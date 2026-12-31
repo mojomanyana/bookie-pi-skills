@@ -67,7 +67,10 @@ function host(cwd) {
     let response;
     for (const fn of hooks.get(type) ?? []) {
       const answer = await fn({ type, ...data }, ctx);
-      if (answer !== undefined) response = answer;
+      if (answer === undefined) continue;
+      response = answer;
+      // Like Pi, give the next handler the list that this one returned.
+      if (answer.messages) data = { ...data, messages: answer.messages };
     }
     return response;
   }
@@ -237,6 +240,29 @@ test("automatic, attributed child recall only after selection, no child mutation
   );
   assert.equal(await fingerprint(), before);
 });
+test("a replaced note of the sub-project is not recalled", async (t) => {
+  const { root, child, file, source } = await setup(t);
+  const h = host(child);
+  await h.emit("session_start");
+  const later = await h.call("bookie_remember", {
+    title: "Lantern schedule",
+    summary: "Reserve the green room for Lantern.",
+    replaces: [source],
+  });
+  assert.equal(later.status, "saved");
+  await h.emit("session_shutdown");
+  const result = dump(await root.show([await root.read(file)]));
+  assert.match(result, /green room/);
+  assert.doesNotMatch(result, /blue room/);
+});
+test("a question at the end of a long message still finds the note of the sub-project", async (t) => {
+  const { root, child, file, seed } = await setup(t);
+  await seed(child, "Boiler", "The boiler is checked in June.");
+  const pasted = Array.from({ length: 900 }, (_, i) => `row ${i}`).join("\n");
+  await root.begin(`${pasted}\nWhat was decided about Lantern?`);
+  const result = dump(await root.show([await root.read(file)]));
+  assert.match(result, /blue room/);
+});
 test("declining or dismissing keeps ordinary project tools and suppresses repeat offers", async (t) => {
   const { root, file } = await setup(t);
   root.choose(0);
@@ -394,7 +420,7 @@ test("revoke in the middle of terminal selection and clear pending reads", async
 test("file and result identity must agree and the transcript remains unmodified", async (t) => {
   const { root, file } = await setup(t);
   const read = await root.read(file);
-  const changed = { ...read, toolName: "bookie_search" };
+  const changed = { ...read, toolName: "grep" };
   assert.deepEqual(await root.show([changed]), [changed]);
   assert.equal(root.requests.length, 0);
 });

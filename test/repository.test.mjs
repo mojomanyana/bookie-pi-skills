@@ -709,4 +709,10 @@ test("root and npm packages expose the same portable continuity skill", () => {
   assert.equal(fromPackage.length, 1);
   assert.equal(fromRoot[0].name, "bookie-continuity");
   assert.equal(fromPackage[0].filePath, fromRoot[0].filePath);
+  // The model can start it by itself. For that its description stands in every request, so it is one sentence.
+  assert.equal(fromPackage[0].disableModelInvocation, false);
+  assert.equal(
+    fromPackage[0].description,
+    "Keep a compact task checkpoint and retrieve exact decisions or evidence when continuing, handing off, or recovering work.",
+  );
 });

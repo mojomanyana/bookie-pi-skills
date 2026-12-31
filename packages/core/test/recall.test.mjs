@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import * as core from "../dist/index.js";
 
 const projectPath = "/projects/fixture/project.md";
@@ -148,6 +149,139 @@ test("scope reuse rechecks exact files, directory membership and policy before r
     false,
     "current manifest excludes a previously allowed project",
   );
+});
+
+test("unchanged memory controls are confirmed without opening a file and every change is read at once", async (t) => {
+  const { root, project } = await fixture(t);
+  const other = await fixture(t);
+  for (const path of [root, other.root])
+    assert.equal(
+      (await core.initializeRecallState(path, authority)).outcome,
+      "initialized",
+    );
+  const read = () => core.readRecallState(root);
+  const counted = async () => {
+    const { open } = fs.promises;
+    let opened = 0;
+    fs.promises.open = (...args) => {
+      opened++;
+      return open(...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      return { result: await read(), opened };
+    } finally {
+      fs.promises.open = open;
+      syncBuiltinESMExports();
+    }
+  };
+  const state = join(root, core.RECALL_STATE_FILE);
+  // Only a second look, 50 ms or more after the first one at these files, is kept.
+  assert.equal((await read()).ok, true);
+  assert.ok((await counted()).opened > 0, "right after the first look");
+  await delay(60);
+  const first = await read();
+  assert.equal(first.ok, true);
+  const expected = structuredClone(first);
+  first.state.controls.push("added by a caller");
+  assert.deepEqual(await counted(), { result: expected, opened: 0 });
+
+  const elsewhere = await core.updateRecallControl(
+    other.root,
+    {
+      project,
+      expectedRevision: (await core.readRecallState(other.root)).revision,
+      control: {
+        target: { kind: "concept", uid: taskUid },
+        disposition: "suppressed",
+      },
+    },
+    authority,
+  );
+  assert.equal(elsewhere.ok, true);
+  assert.equal(
+    (await core.readRecallState(other.root)).state.controls.length,
+    1,
+  );
+  assert.deepEqual(await read(), expected, "another folder's controls");
+
+  const marker = join(root, core.RECALL_MARKER_FILE),
+    manifest = join(root, "bookie.yaml");
+  for (const [path, change, reason] of [
+    [state, (text) => text.replace("VLT-0", "VLT-1"), "same-length edit"],
+    [marker, (text) => text.replace("VLT-0", "VLT-1"), "other marker"],
+    [manifest, (text) => text.replace("VLT-0", "VLT-1"), "other manifest"],
+  ]) {
+    const original = await readFile(path, "utf8");
+    assert.notEqual(change(original), original);
+    await writeFile(path, change(original));
+    assert.equal((await read()).ok, false, reason);
+    await writeFile(path, original);
+    assert.deepEqual(await read(), expected);
+    await rename(path, path + ".away");
+    assert.equal((await read()).ok, false, "missing file");
+    await rename(path + ".away", path);
+    assert.deepEqual(await read(), expected);
+  }
+  const update = await core.updateRecallControl(
+    root,
+    {
+      project,
+      expectedRevision: expected.revision,
+      control: {
+        target: { kind: "concept", uid: taskUid },
+        disposition: "suppressed",
+      },
+    },
+    authority,
+  );
+  assert.equal(update.ok, true);
+  const now = await read();
+  assert.equal(now.state.controls.length, 1);
+  assert.notEqual(now.controlsRevision, expected.controlsRevision);
+});
+
+test("a change right after a look is seen", async (t) => {
+  const { root } = await fixture(t);
+  await core.initializeRecallState(root, authority);
+  const path = join(root, core.RECALL_STATE_FILE);
+  const good = await readFile(path);
+  const bad = Buffer.from(good);
+  bad[0] ^= 1;
+  // Two changes of the same length in one step of the clock leave the same file times.
+  let missed = 0;
+  for (let round = 0; round < 200; round++) {
+    fs.writeFileSync(path, good);
+    assert.equal((await core.readRecallState(root)).ok, true);
+    fs.writeFileSync(path, bad);
+    if ((await core.readRecallState(root)).ok) missed++;
+  }
+  assert.equal(missed, 0);
+});
+
+test("a change right after a look is seen, also when the clocks do not agree", async (t) => {
+  const { root } = await fixture(t);
+  await core.initializeRecallState(root, authority);
+  const path = join(root, core.RECALL_STATE_FILE);
+  const good = await readFile(path);
+  const bad = Buffer.from(good);
+  bad[0] ^= 1;
+  // Every file has the same old time here, as on a disk whose clock is behind and moves in long steps.
+  const { lstat } = fs.promises;
+  fs.promises.lstat = async (...args) =>
+    Object.assign(await lstat(...args), { mtimeNs: 1n, ctimeNs: 1n });
+  syncBuiltinESMExports();
+  try {
+    for (let round = 0; round < 10; round++) {
+      fs.writeFileSync(path, good);
+      assert.equal((await core.readRecallState(root)).ok, true);
+      fs.writeFileSync(path, bad);
+      assert.equal((await core.readRecallState(root)).ok, false);
+    }
+  } finally {
+    fs.promises.lstat = lstat;
+    syncBuiltinESMExports();
+  }
 });
 
 test("exact context is reusable only with matching current source, destination and control state", async (t) => {
@@ -349,6 +483,70 @@ test("producer retries retain one metadata receipt, reject changed bytes and can
   assert.equal(
     (await core.readRecallState(root)).state.registrations.length,
     1,
+  );
+});
+
+test("a full list of references makes room: the oldest ones go, but none that a note names", async (t) => {
+  const { root, project } = await fixture(t);
+  const started = await core.initializeRecallState(root, authority);
+  const numbered = (n) => ({
+    ...record(),
+    operationId: "operation-" + n,
+    executionId: "execution-" + n,
+  });
+  const inspected = await core.inspectConcept(root, { path: projectPath });
+  const registrations = Array.from({ length: 1024 }, (_, n) => ({
+    id: core.producerReferenceId(numbered(n)),
+    project: { ...project, uid: inspected.uid },
+    record: numbered(n),
+    sensitivity: "public",
+  }));
+  const file = join(root, core.RECALL_STATE_FILE);
+  const task = join(root, taskPath);
+  const named = [registrations[0].id, registrations[7].id];
+  await writeFile(
+    task,
+    `${await readFile(task, "utf8")}\nSources: ${named.join(", ")}.\n`,
+  );
+  const fill = async () => {
+    await writeFile(
+      file,
+      JSON.stringify({ ...started.state, registrations }) + "\n",
+    );
+    return (await core.readRecallState(root)).revision;
+  };
+  const register = async (expectedRevision) =>
+    core.registerProducerReference(
+      root,
+      {
+        project,
+        record: numbered("new"),
+        sensitivity: "public",
+        expectedRevision,
+      },
+      resolver,
+    );
+  const result = await register(await fill());
+  assert.equal(result.outcome, "registered");
+  const after = await core.readRecallState(root);
+  assert.equal(after.ok, true);
+  const ids = after.state.registrations.map((row) => row.id);
+  assert.deepEqual(ids, [
+    ...named,
+    ...registrations.slice(258).map((row) => row.id),
+    result.registrationId,
+  ]);
+  // Notes name every one of them: nothing is lost, and the new one is refused.
+  await writeFile(
+    task,
+    `${await readFile(task, "utf8")}\n${registrations.map((row) => row.id).join("\n")}\n`,
+  );
+  const full = await register(await fill());
+  assert.equal(full.ok, false);
+  assert.equal(full.reason, "bounds");
+  assert.equal(
+    (await core.readRecallState(root)).state.registrations.length,
+    1024,
   );
 });
 
@@ -1047,6 +1245,9 @@ test("a separate process changing an unrelated directory entry is marked as an u
     };
     syncBuiltinESMExports();
     for (const file of ["bookie.yaml", "bookie-recall.json"]) {
+      // Unchanged controls are confirmed without opening a file: a change makes this read real.
+      await writeFile(join(root, ".earlier-entry"), "earlier");
+      await rm(join(root, ".earlier-entry"));
       trigger = file;
       const raced = await core.readRecallState(root);
       assert.equal(trigger, undefined);

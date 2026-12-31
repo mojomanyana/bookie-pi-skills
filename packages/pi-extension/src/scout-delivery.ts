@@ -16,9 +16,7 @@ export function scoutDeliveryUrls(details: unknown): string[] {
     !record(result.brief) ||
     result.brief.version !== 1 ||
     !Array.isArray(result.brief.findings) ||
-    result.brief.findings.length > 20 ||
-    !Array.isArray(result.sources) ||
-    result.sources.length > 64
+    !Array.isArray(result.sources)
   )
     return [];
 
@@ -27,31 +25,20 @@ export function scoutDeliveryUrls(details: unknown): string[] {
     if (
       !record(source) ||
       typeof source.id !== "string" ||
-      !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(source.id) ||
+      !/^[a-z0-9][a-z0-9-]*$/u.test(source.id) ||
       sources.has(source.id) ||
       typeof source.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/u.test(source.sha256) ||
-      typeof source.locator !== "string" ||
-      source.locator.length > 2000
+      typeof source.locator !== "string"
     )
       return [];
     sources.set(source.id, { locator: source.locator, sha256: source.sha256 });
   }
   const urls = new Set<string>();
   for (const finding of result.brief.findings) {
-    if (
-      !record(finding) ||
-      !Array.isArray(finding.citations) ||
-      finding.citations.length > 4
-    )
-      return [];
+    if (!record(finding) || !Array.isArray(finding.citations)) return [];
     for (const citation of finding.citations) {
-      if (
-        !record(citation) ||
-        typeof citation.sourceId !== "string" ||
-        citation.sourceId.length > 64
-      )
-        continue;
+      if (!record(citation) || typeof citation.sourceId !== "string") continue;
       const source = sources.get(citation.sourceId);
       if (
         source &&

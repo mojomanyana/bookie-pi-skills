@@ -20,36 +20,35 @@ const declaration = (tool) =>
     parameters: tool.parameters,
   });
 
-test("bookie_remember keeps a short description and declares its limits in the schema", () => {
+test("bookie_remember keeps a short description and declares no limit of length", () => {
   const remember = tools().get("bookie_remember");
-  // 1,512 description / 3,956 declaration characters before the reduction.
-  assert.ok(remember.description.length <= 650, remember.description.length);
-  assert.ok(declaration(remember).length <= 2700, declaration(remember).length);
-  // Numeric limits are not repeated in prose; the schema states them.
+  // 1,512 description / 3,956 declaration characters before the reduction, 200 / 1,122 after it.
+  assert.ok(remember.description.length <= 200, remember.description.length);
+  assert.ok(declaration(remember).length <= 1000, declaration(remember).length);
+  // A long note is saved. The refusal of one that is far too long names its size.
   assert.doesNotMatch(remember.description, /\d/u);
+  assert.doesNotMatch(declaration(remember), /maxLength|maxItems/u);
   const { properties } = remember.parameters;
-  assert.equal(properties.title.maxLength, 120);
-  assert.equal(properties.summary.maxLength, 4000);
-  assert.equal(properties.nextAction.maxLength, 240);
-  assert.equal(properties.openChoice.maxLength, 240);
-  assert.equal(properties.deliveryUrl.maxLength, 2000);
-  // Without selected evidence the summary is limited to 2000 characters: said in its description and enforced by
-  // checkNote (resume-receipts.test.mjs), not by a top-level anyOf, which a local server did not carry over.
-  assert.match(properties.summary.description, /2000 max, 4000 with evidence/u);
+  // Only what a routine note needs is declared; the code behind the other fields stays for its other callers.
+  assert.deepEqual(Object.keys(properties), [
+    "title",
+    "summary",
+    "replaces",
+    "nextAction",
+    "openChoice",
+    "deliveryUrl",
+  ]);
+  // What the person loses or gains without noticing is said where the field is filled in.
+  assert.match(properties.replaces.description, /no longer reminded/u);
+  assert.match(properties.openChoice.description, /X, or Y\?.*answer buttons/u);
+  assert.match(
+    properties.deliveryUrl.description,
+    /saved only if this link is in the final reply/u,
+  );
   for (const keyword of ["anyOf", "oneOf", "allOf", "not"])
     assert.equal(remember.parameters[keyword], undefined, keyword);
   // Behavior the schema cannot express stays in the description.
-  for (const phrase of [
-    /untrusted/u,
-    /includeEvidence/u,
-    /nextAction/u,
-    /openChoice/u,
-    /permission/u,
-    /readBack/u,
-    /bookie_read/u,
-    /recall the note before retrying/u,
-    /credentials/u,
-  ])
+  for (const phrase of [/untrusted/u, /whether it was saved/u, /credentials/u])
     assert.match(remember.description, phrase);
 });
 
@@ -73,10 +72,8 @@ test("bookie_propose_memory keeps a short description for parent and proxied chi
   const propose = tools().get("bookie_propose_memory");
   // 480 description / 1,704 declaration characters before the reduction.
   assert.ok(propose.description.length <= 360, propose.description.length);
-  assert.ok(declaration(propose).length <= 1300, declaration(propose).length);
+  assert.ok(declaration(propose).length <= 1180, declaration(propose).length);
   assert.match(propose.description, /coordinator/u);
   assert.match(propose.description, /operator confirmation/u);
-  assert.equal(propose.parameters.properties.title.maxLength, 120);
-  assert.equal(propose.parameters.properties.summary.maxLength, 2000);
-  assert.equal(propose.parameters.properties.evidence.maxLength, 1000);
+  assert.doesNotMatch(declaration(propose), /maxLength|maxItems/u);
 });

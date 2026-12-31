@@ -228,8 +228,7 @@ export function createManagedMemory(pi: ExtensionAPI) {
         const vault: VaultAuthority = {
           root: managed.root,
           async assertCurrent() {
-            await assertOwner();
-            await managed.assertCurrent();
+            await managed.assertCurrent(); // asks for the owner first
             await assertOwner();
           },
         };

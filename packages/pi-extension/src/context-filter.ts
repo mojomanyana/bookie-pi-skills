@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SharedChecks } from "./disclosure-authority.js";
 import {
   isStaticBookieErrorMessage,
   REMEMBER_SCHEMA_ERROR,
@@ -86,13 +87,22 @@ function publicFailure(message: {
   )
     return REMEMBER_SCHEMA_ERROR;
 }
+/**
+ * So many results of each kind stay in the conversation as they are: saves, notes that were read, and results that need
+ * a look at all notes of their own ("scan"). All of them are checked again before each request. A result that is no
+ * longer kept has to be read again.
+ */
+const MAX_KEPT = { save: 64, body: 64, scan: 8 };
+type Kind = keyof typeof MAX_KEPT;
+type Check = (shared?: SharedChecks) => Promise<void>;
 type Entry = {
   hash: string;
-  assertCurrent: () => Promise<void>;
+  assertCurrent: Check;
   inspect?: () => Promise<boolean>;
 };
 // Only an immediate save's fixed locator fields can use the separate
 // reference window. No content, delivery details or evidence selections.
+// Director's part is only there when it took over a next action.
 function saveLocator(content: unknown): boolean {
   if (
     !Array.isArray(content) ||
@@ -109,13 +119,15 @@ function saveLocator(content: unknown): boolean {
       !v ||
       typeof v !== "object" ||
       JSON.stringify(v) !== text ||
-      Object.keys(v).sort().join() !== "director,readBack,status"
+      !["director,readBack,status", "readBack,status"].includes(
+        Object.keys(v).sort().join(),
+      )
     )
       return false;
     const row = v as {
       status: unknown;
       readBack: Record<string, unknown>;
-      director: Record<string, unknown>;
+      director?: Record<string, unknown> | null;
     };
     const { readBack, director } = row;
     if (
@@ -123,17 +135,17 @@ function saveLocator(content: unknown): boolean {
       !readBack ||
       Object.keys(readBack).sort().join() !== "selector,value" ||
       readBack.selector !== "path" ||
-      typeof readBack.value !== "string" ||
-      !director ||
-      Object.keys(director).sort().join() !== "id,state,version"
+      typeof readBack.value !== "string"
     )
       return false;
     const key =
       /^\/(?:[a-zA-Z0-9_-]+\/)*activities\/note-([a-f0-9]{32})\.md$/.exec(
         readBack.value,
       )?.[1];
+    if (!key || director === undefined) return !!key;
     return (
-      !!key &&
+      !!director &&
+      Object.keys(director).sort().join() === "id,state,version" &&
       director.id === "w-" + key &&
       typeof director.version === "number" &&
       Number.isSafeInteger(director.version) &&
@@ -241,28 +253,51 @@ export function filterSummary(
 
 /** Filters only Bookie-owned tool calls and results; quotations in other messages are outside this boundary. */
 export function createBookieContextFilter(pi: ExtensionAPI) {
-  const live = new Map<string, Entry>();
-  const locators = new Map<string, Entry>();
-  const lookup = (id: string) => live.get(id) ?? locators.get(id);
+  const live = {
+    save: new Map<string, Entry>(),
+    body: new Map<string, Entry>(),
+    scan: new Map<string, Entry>(),
+  };
+  const groups = Object.values(live);
+  const lookup = (id: string) =>
+    live.body.get(id) ?? live.scan.get(id) ?? live.save.get(id);
+  // Input that was refused before anything was read or saved: the text is the model's own, from this conversation.
+  const rejected = new Set<string>();
+  pi.on("tool_execution_end", (event) => {
+    if (
+      event.toolName.startsWith("bookie_") &&
+      publicFailure({
+        toolName: event.toolName,
+        isError: event.isError,
+        content: event.result?.content,
+      })
+    )
+      rejected.add(event.toolCallId);
+    else rejected.delete(event.toolCallId);
+  });
   // Mark existing receipts at a real user boundary. A custom continuation
   // should retain the same working set as its initiating request.
   const earlier = new WeakSet<object>();
   pi.on("before_agent_start", (event) => {
     if (event.messageType === "user") {
-      for (const receipt of live.values()) earlier.add(receipt);
+      for (const group of [live.body, live.scan])
+        for (const receipt of group.values()) earlier.add(receipt);
     }
   });
   let epoch = 0;
   const reset = () => {
     epoch++;
-    live.clear();
-    locators.clear();
+    for (const group of groups) group.clear();
+    rejected.clear();
   };
   pi.on("session_start", reset);
   pi.on("session_shutdown", reset);
   pi.on("model_select", reset);
   pi.on("session_tree", reset);
-  pi.on("context", async (event) => {
+  // Not "context": after a changed list there, Pi moves every tool that was
+  // declared later to the front, and the provider can read nothing that was
+  // sent before from its cache (ADR-0025). This hook's list is sent as it is.
+  pi.on("context_with_system", async (event) => {
     const selectedEpoch = epoch;
     const messages: Message[] = [];
     let parent: Message | undefined;
@@ -270,21 +305,20 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       parent: Message | undefined;
       callId: string;
       name: string;
-      entry: { hash: string; assertCurrent: () => Promise<void> };
+      entry: Entry;
     }[] = [];
-    const retire = (
-      callId: string,
-      entry: { hash: string; assertCurrent: () => Promise<void> },
-    ) => {
+    const retire = (callId: string, entry: Entry) => {
       // Do not erase a new observation remembered under this ID while awaiting.
-      if (live.get(callId) === entry) live.delete(callId);
-      if (locators.get(callId) === entry) locators.delete(callId);
+      for (const group of groups)
+        if (group.get(callId) === entry) group.delete(callId);
     };
     let invalidated = false;
     let expiredSource = false;
+    let shared: SharedChecks = new Map();
     for (const message of event.messages) {
       if (message.role === "assistant") parent = message;
-      else if (message.role !== "toolResult") parent = undefined;
+      else if (message.role !== "toolResult" && message.role !== "system")
+        parent = undefined;
       if (
         message.role !== "toolResult" ||
         !message.toolName.startsWith("bookie_")
@@ -300,9 +334,10 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
         continue;
       }
       const entry =
-        live.get(message.toolCallId) ??
+        live.body.get(message.toolCallId) ??
+        live.scan.get(message.toolCallId) ??
         (message.toolName === "bookie_remember" && !message.isError
-          ? locators.get(message.toolCallId)
+          ? live.save.get(message.toolCallId)
           : undefined);
       let valid = false;
       if (
@@ -319,7 +354,7 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
             retire(message.toolCallId, entry);
             expiredSource = true;
           } else {
-            if (!entry.inspect) await entry.assertCurrent();
+            if (!entry.inspect) await entry.assertCurrent(shared);
             valid = true;
             checked.push({
               parent,
@@ -344,9 +379,10 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
       epoch === selectedEpoch &&
       (expiredSource || checked.length > 1)
     ) {
+      shared = new Map();
       for (const { callId, entry } of checked) {
         try {
-          await entry.assertCurrent();
+          await entry.assertCurrent(shared);
         } catch {
           retire(callId, entry);
           invalidated = true;
@@ -366,9 +402,11 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
           message,
           (id, name) =>
             !revoked &&
-            checked.some(
-              (c) => c.parent === message && c.callId === id && c.name === name,
-            ),
+            (rejected.has(id) ||
+              checked.some(
+                (c) =>
+                  c.parent === message && c.callId === id && c.name === name,
+              )),
         );
       else if (
         revoked &&
@@ -384,35 +422,32 @@ export function createBookieContextFilter(pi: ExtensionAPI) {
     remember(
       callId: string,
       result: { content: unknown },
-      assertCurrent: () => Promise<void>,
-      kind: "save" | "body" = "body",
+      assertCurrent: Check,
+      kind: Kind = "body",
       inspect?: () => Promise<boolean>,
     ) {
-      live.delete(callId);
-      locators.delete(callId);
+      for (const group of groups) group.delete(callId);
       const entry = {
         hash: digest(result.content),
         assertCurrent,
         ...(inspect ? { inspect } : {}),
       };
-      if (kind === "save" && saveLocator(result.content)) {
-        locators.set(callId, entry);
-        if (locators.size > 8) {
-          const first = locators.keys().next();
-          if (!first.done) locators.delete(first.value);
-        }
-        return;
-      }
-      live.set(callId, entry);
+      const place: Kind =
+        kind === "save" && !saveLocator(result.content) ? "body" : kind;
+      const group = live[place];
+      group.set(callId, entry);
+      if (group.size <= MAX_KEPT[place]) return;
       // Changing an old result alters the prompt from that point onward.
       // Retire older receipts together to avoid rewriting it on every call.
-      if (live.size > 8) {
-        let retired = 0;
-        for (const [id, receipt] of live) {
-          if (retired === 4 || (retired > 0 && !earlier.has(receipt))) break;
-          live.delete(id);
-          retired++;
-        }
+      let retired = 0;
+      for (const [id, receipt] of group) {
+        if (
+          retired === MAX_KEPT[place] / 2 ||
+          (retired > 0 && place !== "save" && !earlier.has(receipt))
+        )
+          break;
+        group.delete(id);
+        retired++;
       }
     },
     reset,

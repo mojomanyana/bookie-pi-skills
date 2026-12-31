@@ -15,7 +15,11 @@ import type { ScoutCheckpointEvidence } from "./checkpoint-evidence.js";
 import { ProducerReadError, requestProducer } from "./producer-bridge.js";
 
 const channel = "scout:resolve:v1";
-const maxPageBytes = 24_000;
+/** Briefs of earlier Scouts are at most this long, and they give at most 24,000 bytes at once. */
+const EARLIER_BRIEF_BYTES = 96_001;
+const EARLIER_PAGE_BYTES = 24_000;
+/** Scout keeps no longer brief. */
+const MAX_BRIEF_BYTES = 1_048_576;
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const sha = (s: string | Buffer) =>
@@ -29,7 +33,7 @@ function nativeReference(record: ProducerReference) {
     record.reference.locator !== sha(record.owner.sessionId) ||
     !/^[a-f0-9]{64}$/u.test(record.reference.sha256) ||
     record.reference.byteLength < 1 ||
-    record.reference.byteLength > 96_001
+    record.reference.byteLength > MAX_BRIEF_BYTES
   )
     throw new ProducerReadError("source-changed");
   return {
@@ -225,10 +229,12 @@ export async function readScoutBrief(
   )
     throw new ProducerReadError("invalid-range");
   // Scan complete bounded content before slicing, so paging cannot split a secret across requests.
-  let part = await page(pi, ctx, record, 0, maxPageBytes, check, true);
+  const pageBytes =
+    ref.bytes > EARLIER_BRIEF_BYTES ? ref.bytes : EARLIER_PAGE_BYTES;
+  let part = await page(pi, ctx, record, 0, pageBytes, check, true);
   let text = part.excerpt;
   while (part.end < ref.bytes) {
-    part = await page(pi, ctx, record, part.end, maxPageBytes, check, true);
+    part = await page(pi, ctx, record, part.end, pageBytes, check, true);
     text += part.excerpt;
   }
   const bytes = Buffer.from(text, "utf8");

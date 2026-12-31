@@ -73,6 +73,8 @@ export type RecallResult<T> =
   | {
       readonly ok: false;
       readonly reason: RecallFailureReason;
+      /** How much it was, when the chosen notes are too much for one packet. */
+      readonly bytes?: number;
       readonly concurrentDirectoryChange?: true;
     };
 export interface RecallReadOptions {

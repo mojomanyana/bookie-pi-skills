@@ -14,6 +14,7 @@ import {
   activitySections,
   choiceFromActivity,
   choiceGuidance,
+  MAX_TITLE,
   safeChoiceLine,
   statedAlternatives,
   type ChoiceGuidance,
@@ -35,10 +36,6 @@ const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const digestPattern = /^open-choice-([a-f0-9]{32})$/u;
 const uid = (hex: string) => "ACT-0" + hex.slice(0, 25).toUpperCase();
-const limits = {
-  maxContentBytes: 16000,
-  maxTotalConceptBytes: 16 * 1024 * 1024,
-};
 const directory = (access: ChoiceAccess) =>
   posix.join(posix.dirname(access.scope.project.path), "activities");
 function paths(access: ChoiceAccess, id: string) {
@@ -57,6 +54,12 @@ function paths(access: ChoiceAccess, id: string) {
         .digest("hex"),
     ),
   };
+}
+
+/** Where an answer to this question and its classification lie, if there are any. */
+export function choiceRecords(access: ChoiceAccess, id: string) {
+  const { answer, classification } = paths(access, id);
+  return [answer, classification];
 }
 
 export function idForRecord(
@@ -110,11 +113,11 @@ async function sourceChoice(
   const found = await inspectConcept(
     access.root,
     { path: target.note },
-    { ...limits, ...(signal ? { signal } : {}) },
+    signal ? { signal } : {},
   );
   const { body, meta, title, source } = ordinary(access, found, target.noteUid);
   const label = choiceFromActivity(body);
-  if (!label || !safeChoiceLine(title, 120)) throw new ChoiceRefused();
+  if (!label || !safeChoiceLine(title, MAX_TITLE)) throw new ChoiceRefused();
   const guidance = meta.choice_guidance;
   let suggestions: ChoiceGuidance = { options: statedAlternatives(label) };
   if (guidance !== undefined) {
@@ -141,7 +144,7 @@ async function answerRecord(
   const record = await inspectConcept(
     access.root,
     { path: answer },
-    { ...limits, ...(signal ? { signal } : {}) },
+    signal ? { signal } : {},
   );
   if (!record.ok && record.reason === "not-found") return;
   return record;
@@ -155,7 +158,7 @@ async function classificationRecord(
   const record = await inspectConcept(
     access.root,
     { path: paths(access, id).classification },
-    { ...limits, ...(signal ? { signal } : {}) },
+    signal ? { signal } : {},
   );
   if (!record.ok && record.reason === "not-found") return;
   return record;
@@ -477,6 +480,9 @@ export async function reclassifyChoice(
   );
 }
 
+/** Only the paths are needed: of every answer in years of work, not of the first fifty. */
+const ALL_RECEIPTS = { maxResults: 50_000, maxExcerptBytes: 1 };
+
 /** Search metadata identifies potential receipts. Exact reads below decide what may be disclosed. */
 export async function answeredChoiceIds(
   access: ChoiceAccess,
@@ -495,8 +501,7 @@ export async function answeredChoiceIds(
       },
     },
     {
-      maxResults: 50,
-      maxTotalConceptBytes: limits.maxTotalConceptBytes,
+      ...ALL_RECEIPTS,
       ...(signal ? { signal } : {}),
     },
   );
@@ -528,8 +533,7 @@ export async function choiceHistoryIds(
       },
     },
     {
-      maxResults: 50,
-      maxTotalConceptBytes: limits.maxTotalConceptBytes,
+      ...ALL_RECEIPTS,
       ...(signal ? { signal } : {}),
     },
   );

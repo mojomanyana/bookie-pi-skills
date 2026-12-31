@@ -6,7 +6,14 @@ import {
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
 
 export const RECALL_INPUT_ERROR =
-  "Bookie search needs words in query, or mode=recent with no query. Limit must be an integer from 1 to 50.";
+  "Bookie search needs words in query, or mode=recent with no query. Limit must be a whole number from 1, offset one from 0.";
+/** The most hits of one page. More are on the next pages. */
+export const SEARCH_PAGE = {
+  results: 50,
+  maxExcerptBytes: 1_024,
+  // Every hit has its excerpt: the page is cut to whole hits later, where the answer is made.
+  maxTotalTextBytes: 1_048_576,
+};
 
 /** The host selects the vault and visibility; tool arguments cannot widen them. */
 export async function managedRecall(
@@ -28,8 +35,7 @@ export async function managedRecall(
     (values.limit !== undefined &&
       (typeof values.limit !== "number" ||
         !Number.isSafeInteger(values.limit) ||
-        values.limit < 1 ||
-        values.limit > 50))
+        values.limit < 1))
   )
     throw Error(RECALL_INPUT_ERROR);
   const filters: Record<string, string> = {};
@@ -47,9 +53,15 @@ export async function managedRecall(
   }
   try {
     const options = {
-      maxResults: values.limit === undefined ? 10 : (values.limit as number),
-      maxExcerptBytes: 1024,
-      maxTotalTextBytes: 32000,
+      maxResults: Math.min(
+        (values.limit as number | undefined) ?? 10,
+        SEARCH_PAGE.results,
+      ),
+      maxExcerptBytes: SEARCH_PAGE.maxExcerptBytes,
+      maxTotalTextBytes: SEARCH_PAGE.maxTotalTextBytes,
+      ...(values.offset === undefined
+        ? {}
+        : { offset: values.offset as number }),
       include: ticket.allows,
       ...(onEmptySource ? { onEmptySource } : {}),
       ...(signal === undefined ? {} : { signal }),
@@ -72,7 +84,8 @@ export async function managedRecall(
             query: values.query as string,
             filters: filters as FilesystemSearchFilters,
           },
-      options,
+      // Replaced notes stay findable by their words, but take no place in the list of what is known.
+      { ...options, currentOnly: recent },
     );
   } catch (error) {
     if (error instanceof TypeError || error instanceof RangeError)

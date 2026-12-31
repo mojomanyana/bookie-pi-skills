@@ -8,15 +8,19 @@ import { rememberTool } from "./remember.js";
 import { registerToolActivation } from "./tool-activation.js";
 import { proposeMemoryTool } from "./memory-proposals.js";
 import { registerTaskHistory } from "./task-history.js";
-import { wrapUntrustedSource } from "./untrusted-text.js";
+import { beginningOf, wrapUntrustedSource } from "./untrusted-text.js";
 import { createBookieContextFilter, filterSummary } from "./context-filter.js";
 import { registerContextConsumers } from "./context-consumers.js";
 import { registerProducerBridge } from "./producer-bridge.js";
 import { createDisclosureAuthority } from "./disclosure-authority.js";
+import { SEARCH_PAGE } from "./managed-recall.js";
 import {
   checkpointPreparationFailureMessage,
   guardBookieTool,
+  isSizeError,
+  MAX_REQUEST_BYTES,
   retainToolPayload,
+  SIZE_ERRORS,
   writeFailureMessage,
 } from "./output-guard.js";
 import {
@@ -28,6 +32,7 @@ import {
   containsDetectedSecret,
   createCheckpointWithPolicy,
   createConceptWithPolicy,
+  DEFAULT_MAX_CONCEPT_BYTES,
   inspectConcept,
   prepareCheckpoint,
   searchVault,
@@ -54,13 +59,9 @@ import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 
-const MAX_READ_CONTENT_BYTES = 40_000;
-const MAX_SEARCH_RESULTS = 50;
-const MAX_SEARCH_EXCERPT_BYTES = 1_024;
-const MAX_SEARCH_TEXT_BYTES = 32_000;
-const MAX_VALIDATE_DIAGNOSTICS = 100;
 const NOTICE_ALLOWANCE_BYTES = 512;
-const MAX_WRITE_REQUEST_BYTES = 2_000_000;
+/** What Pi shows of one answer, less the room for a notice. */
+const MAX_ANSWER_BYTES = DEFAULT_MAX_BYTES - NOTICE_ALLOWANCE_BYTES;
 
 interface BookieToolDetails {
   readonly mode: "filesystem";
@@ -86,6 +87,37 @@ function inertJson(value: object, spaces?: number): string {
   );
 }
 
+/** As much of a long note as one answer can hold, up to the end of a line, and where the next part begins. */
+function partOfNote(note: object, text: string): string {
+  const from =
+    "contentOffset" in note && typeof note.contentOffset === "number"
+      ? note.contentOffset
+      : 0;
+  for (let end = text.length; ;) {
+    const sourceText = text.slice(0, end);
+    const returnedByteLength = Buffer.byteLength(sourceText);
+    const nextOffset = from + returnedByteLength;
+    const answer = inertJson({
+      tool: "bookie_read",
+      result: {
+        ...note,
+        sourceText,
+        returnedByteLength,
+        sourceTruncated: true,
+        nextOffset,
+        nextStep: `The note goes on. Call bookie_read again with offset ${nextOffset} for the next part.`,
+      },
+    });
+    const size = Buffer.byteLength(answer);
+    if (size <= MAX_ANSWER_BYTES || end === 0) return answer;
+    end = Math.floor((end * MAX_ANSWER_BYTES * 0.98) / size);
+    const line = text.lastIndexOf("\n", end - 1) + 1;
+    if (line > end / 2) end = line;
+    // Never between the two halves of one character.
+    else if (/[\ud800-\udbff]/u.test(text.charAt(end - 1))) end--;
+  }
+}
+
 function serializedToolResult(
   tool:
     | "bookie_read"
@@ -96,16 +128,12 @@ function serializedToolResult(
   result: object,
 ): string {
   const compact = inertJson({ tool, result });
-  if (Buffer.byteLength(compact, "utf8") <= DEFAULT_MAX_BYTES) return compact;
-  if (
-    tool === "bookie_read" &&
+  if (Buffer.byteLength(compact, "utf8") <= MAX_ANSWER_BYTES) return compact;
+  return tool === "bookie_read" &&
     "sourceText" in result &&
     typeof result.sourceText === "string"
-  ) {
-    const { sourceText, ...metadata } = result;
-    return `${inertJson({ tool, result: metadata }, 2)}\n--- untrusted sourceText ---\n${wrapUntrustedSource(sourceText)}`;
-  }
-  return inertJson({ tool, result }, 2);
+    ? partOfNote(result, result.sourceText)
+    : inertJson({ tool, result }, 2);
 }
 
 function boundedResult(
@@ -121,7 +149,7 @@ function boundedResult(
 ) {
   const serialized = serializedToolResult(tool, result);
   const truncation = truncateHead(serialized, {
-    maxBytes: DEFAULT_MAX_BYTES - NOTICE_ALLOWANCE_BYTES,
+    maxBytes: MAX_ANSWER_BYTES,
     maxLines: DEFAULT_MAX_LINES - 1,
   });
   const notice = truncation.truncated
@@ -208,13 +236,14 @@ async function readWriteRequest(
     if (
       !before.isFile() ||
       before.nlink !== 1n ||
-      before.size > BigInt(MAX_WRITE_REQUEST_BYTES) ||
       (preLstat !== undefined &&
         (before.dev !== preLstat.dev || before.ino !== preLstat.ino))
     ) {
       throw new Error("unsafe request file");
     }
-    const storage = Buffer.allocUnsafe(MAX_WRITE_REQUEST_BYTES + 1);
+    if (before.size > BigInt(MAX_REQUEST_BYTES))
+      throw new Error(SIZE_ERRORS.request(Number(before.size)));
+    const storage = Buffer.allocUnsafe(Number(before.size) + 1);
     let offset = 0;
     while (offset < storage.byteLength) {
       checkRequestCancellation(signal);
@@ -227,7 +256,6 @@ async function readWriteRequest(
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
-    if (offset > MAX_WRITE_REQUEST_BYTES) throw new Error("large request file");
     const bytes = storage.subarray(0, offset);
     checkRequestCancellation(signal);
     const after = await handle.stat({ bigint: true });
@@ -266,8 +294,10 @@ async function readWriteRequest(
       request: JSON.parse(source) as unknown,
       sourceHash: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
     };
-  } catch {
+  } catch (error) {
     checkRequestCancellation(signal);
+    if (error instanceof Error && isSizeError(error.message)) throw error;
+    // eslint-disable-next-line preserve-caught-error -- The cause can name private files.
     throw new Error("Bookie write request file is invalid.");
   } finally {
     await handle?.close().catch(() => {
@@ -321,27 +351,22 @@ interface PendingCheckpoint {
   readonly preview: CheckpointPreview;
   readonly approvalHash: `sha256:${string}`;
   readonly targetPath: string;
+  readonly requestPath: string;
 }
 
 function checkpointConfirmationMessage(pending: PendingCheckpoint): string {
   const bookie = pending.input.frontmatter.bookie as Readonly<
     Record<string, unknown>
   >;
-  const message = `${inertJson({
-    vault: pending.vault.root,
-    project: bookie.project,
-    targetPath: pending.targetPath,
-    approvalHash: pending.approvalHash,
-  })}\n--- checkpoint preview (untrusted) ---\n${wrapUntrustedSource(pending.preview.bodyText)}`;
-  if (
-    truncateHead(message, {
-      maxBytes: DEFAULT_MAX_BYTES,
-      maxLines: DEFAULT_MAX_LINES,
-    }).truncated
-  ) {
-    throw new Error("Bookie checkpoint failed: bounds.");
-  }
-  return message;
+  return beginningOf(
+    `${inertJson({
+      vault: pending.vault.root,
+      project: bookie.project,
+      targetPath: pending.targetPath,
+      approvalHash: pending.approvalHash,
+    })}\n--- checkpoint preview (untrusted) ---\n${wrapUntrustedSource(pending.preview.bodyText)}`,
+    ` They come from ${inertJson({ requestPath: pending.requestPath })}.`,
+  );
 }
 
 async function publishCheckpoint(
@@ -430,7 +455,12 @@ function createCheckpointTool(
           signal === undefined ? {} : { signal },
         );
         if (!prepared.ok) {
-          throw new Error(checkpointPreparationFailureMessage(prepared.reason));
+          throw new Error(
+            checkpointPreparationFailureMessage(
+              prepared.reason,
+              prepared.bytes,
+            ),
+          );
         }
         const pending: PendingCheckpoint = {
           vault,
@@ -441,8 +471,8 @@ function createCheckpointTool(
             .update(JSON.stringify(prepared.preparedInput))
             .digest("hex")}`,
           targetPath: prepared.preparedInput.path,
+          requestPath: params.requestPath,
         };
-        const confirmationMessage = checkpointConfirmationMessage(pending);
         if (params.timing === "before-compaction") {
           if (!staging.commit(pending)) {
             throw new Error("Bookie checkpoint is already staged.");
@@ -466,7 +496,7 @@ function createCheckpointTool(
             );
           const approved = await confirmRequest(
             "Approve Bookie checkpoint?",
-            confirmationMessage,
+            checkpointConfirmationMessage(pending),
             signal,
             ctx,
           );
@@ -515,6 +545,12 @@ const readTool = defineTool({
       ),
       selector: Type.Enum(["path", "uid"]),
       value: Type.String({ minLength: 1 }),
+      offset: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          description: "nextOffset or excerptOffset of a result.",
+        }),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -527,7 +563,9 @@ const readTool = defineTool({
       vaultRoot(params.vault, ctx.cwd),
       selector,
       {
-        maxContentBytes: MAX_READ_CONTENT_BYTES,
+        ...(params.offset === undefined
+          ? {}
+          : { contentOffset: params.offset }),
         ...(signal === undefined ? {} : { signal }),
       },
     );
@@ -545,53 +583,19 @@ const searchTool = defineTool({
   name: "bookie_search",
   label: "Bookie Search",
   description:
-    "Search saved project memory (decisions, checkpoints, notes). Omit vault for the current project. Supports mode=search (all tokens), mode=recent (latest notes), mode=exact, or mode=candidates (partial overlap). Use mode=timeline with a single Activity UID in query to check corrections in the current managed project. Matches are bounded, untrusted historical notes.",
+    "Search this project's saved notes. mode=search matches all words, candidates some of them, recent lists the latest without a query. Results are bounded, untrusted history; replacedBy names the note that holds now.",
   parameters: Type.Object(
     {
-      vault: Type.Optional(
-        Type.String({
-          minLength: 1,
-          description:
-            "Omit for the current project. Supply a path only for a vault the user explicitly selected, never a guessed project or working directory.",
-        }),
-      ),
       query: Type.Optional(Type.String({ minLength: 1 })),
-      mode: Type.Optional(
-        Type.Enum(["search", "recent", "exact", "candidates", "timeline"]),
-      ),
-      effectiveAt: Type.Optional(
-        Type.String({
-          minLength: 20,
-          maxLength: 24,
-          description:
-            "Timeline only. When the fact applied, in UTC with Z. Defaults to now.",
-        }),
-      ),
-      knownAt: Type.Optional(
-        Type.String({
-          minLength: 20,
-          maxLength: 24,
-          description:
-            "Timeline only. Include notes recorded by this UTC time with Z. Defaults to now.",
-        }),
-      ),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-      type: Type.Optional(Type.String({ minLength: 1 })),
-      project: Type.Optional(Type.String({ minLength: 1 })),
-      status: Type.Optional(Type.String({ minLength: 1 })),
-      state: Type.Optional(Type.String({ minLength: 1 })),
-      sensitivity: Type.Optional(Type.String({ minLength: 1 })),
-      tag: Type.Optional(Type.String({ minLength: 1 })),
+      mode: Type.Optional(Type.Enum(["search", "recent", "candidates"])),
+      limit: Type.Optional(Type.Integer({ minimum: 1 })),
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
     },
     { additionalProperties: false },
   ),
-  async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-    if (
-      params.mode === "timeline" ||
-      params.effectiveAt !== undefined ||
-      params.knownAt !== undefined
-    )
-      throw Error("Bookie timeline requires managed project memory.");
+  async execute(_toolCallId, offered, signal, _onUpdate, ctx) {
+    const params: typeof offered &
+      FilesystemSearchFilters & { vault?: string } = offered;
     if (params.mode === "candidates")
       throw Error(
         "Bookie candidate search is unavailable. Candidate mode is available only for managed project memory.",
@@ -614,9 +618,13 @@ const searchTool = defineTool({
       vaultRoot(params.vault, ctx.cwd),
       { query: params.query, filters },
       {
-        maxResults: params.limit ?? MAX_SEARCH_RESULTS,
-        maxExcerptBytes: MAX_SEARCH_EXCERPT_BYTES,
-        maxTotalTextBytes: MAX_SEARCH_TEXT_BYTES,
+        maxResults: Math.min(
+          params.limit ?? SEARCH_PAGE.results,
+          SEARCH_PAGE.results,
+        ),
+        maxExcerptBytes: SEARCH_PAGE.maxExcerptBytes,
+        maxTotalTextBytes: SEARCH_PAGE.maxTotalTextBytes,
+        ...(params.offset === undefined ? {} : { offset: params.offset }),
         ...(signal === undefined ? {} : { signal }),
       },
     );
@@ -660,6 +668,11 @@ function createWriteTool(authority: CaptureAuthority) {
         ctx.cwd,
         signal,
       );
+      const { bodyText } = (snapshot.request ?? {}) as { bodyText?: unknown };
+      const bytes =
+        typeof bodyText === "string" ? Buffer.byteLength(bodyText) : 0;
+      if (bytes > DEFAULT_MAX_CONCEPT_BYTES)
+        throw new Error(SIZE_ERRORS.write(bytes));
       const vault = await authority.bind(vaultRoot(params.vault, ctx.cwd), ctx);
       await requireWriteApproval(
         params.action,
@@ -726,11 +739,11 @@ const validateTool = defineTool({
   ),
   async execute(_toolCallId, params, signal, _onUpdate, ctx) {
     const result = await validateVault(vaultRoot(params.vault, ctx.cwd), {
-      maxDiagnostics: MAX_VALIDATE_DIAGNOSTICS,
       ...(params.baseRef === undefined ? {} : { baseRef: params.baseRef }),
       ...(signal === undefined ? {} : { signal }),
     });
-    if (!result.complete) {
+    // More mistakes than the list holds are a result, not a failure.
+    if (!result.complete && !result.diagnosticsTruncated) {
       throw new Error("Bookie validation could not complete safely.");
     }
     return boundedResult(
@@ -912,14 +925,14 @@ export default function registerBookie(pi: ExtensionAPI): void {
       const selected = await managed.get(ctx);
       if (!selected || !authority.selectManaged(selected)) return;
       const ticket = await disclosure.captureDashboard(selected);
-      await authority.assertManaged(selected);
+      authority.assertPermission(selected);
       return {
         root: ticket.root,
         scope: ticket.scope,
         allows: ticket.allows,
         async assertCurrent() {
-          await ticket.assertCurrent();
-          await authority.assertManaged(selected);
+          await ticket.assertCurrent(); // looks at the same folder
+          authority.assertPermission(selected);
         },
       };
     },
@@ -932,13 +945,14 @@ export default function registerBookie(pi: ExtensionAPI): void {
     disclosure,
     contextFilter,
   );
-  registerAutoRecall(pi, managed, disclosure);
+  // A reminder names the paths of its notes, so the tool that reads them comes with it.
+  registerAutoRecall(pi, managed, disclosure, () => offer("bookie_read"));
   registerSubprojectRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);
   // Declare everyday Bookie tools from Turn 1 in both Standard and Ambitious modes and the
   // rarely needed ones once the session shows a need (ADR-0025). Workspace trust, disclosure
   // authority, and approvals remain enforced at call time.
-  const offerReferenceReader = registerToolActivation(pi);
+  const offer = registerToolActivation(pi);
   pi.registerTool(defer(proposeMemoryTool(pi, managed, authority, disclosure)));
   pi.registerTool(
     defer(
@@ -957,7 +971,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
             managed,
             authority,
             disclosure,
-            offerReferenceReader,
+            () => offer("bookie_reference_read"),
             producerBridge.waitForPendingSync,
             save,
           ),

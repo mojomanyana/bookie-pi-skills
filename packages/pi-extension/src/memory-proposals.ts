@@ -11,6 +11,7 @@ import {
   containsDetectedSecret,
   createCheckpointWithPolicy,
   inspectConcept,
+  MAX_CHECKPOINT_PREVIEW_BYTES,
   searchVault,
 } from "pi-bookie-core";
 import { prepareManagedActivity } from "./managed-activity.js";
@@ -20,6 +21,9 @@ import {
   type createDisclosureAuthority,
 } from "./disclosure-authority.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
+import { MAX_TITLE, oneLine, wellFormed } from "./open-choice.js";
+import { PROPOSAL_INPUT_ERROR, SIZE_ERRORS } from "./output-guard.js";
+import { beginningOf } from "./untrusted-text.js";
 
 export interface MemoryProposal {
   readonly title: string;
@@ -91,28 +95,33 @@ export function reconcileProposalAgainstMatches(
   return { status: "novel" };
 }
 
+/** The caller wrote this text a moment ago: of a long one the beginning is enough in the answer. */
+const echo = (text: string) =>
+  text.length <= 2_000
+    ? text
+    : `${text.slice(0, 2_000).trimEnd()}… [${text.length} characters in all, as you sent them. They are not saved.]`;
+const echoed = (input: MemoryProposal): MemoryProposal => ({
+  ...input,
+  summary: echo(input.summary),
+  ...(input.evidence === undefined ? {} : { evidence: echo(input.evidence) }),
+});
+
 function validProposal(input: MemoryProposal): boolean {
   if (
     typeof input.title !== "string" ||
-    input.title.trim().length === 0 ||
-    input.title.length > 120 ||
-    /[\r\n]/u.test(input.title)
+    input.title.length === 0 ||
+    input.title.length > MAX_TITLE
   )
     return false;
-  if (
-    typeof input.summary !== "string" ||
-    input.summary.trim().length === 0 ||
-    input.summary.length > 2000
-  )
+  if (typeof input.summary !== "string" || input.summary.trim().length === 0)
     return false;
   if (input.kind !== "finding" && input.kind !== "decision") return false;
   if (typeof input.verified !== "boolean") return false;
   if (
     input.specialist !== undefined &&
     (typeof input.specialist !== "string" ||
-      input.specialist.trim().length === 0 ||
-      input.specialist.length > 80 ||
-      /[\r\n]/u.test(input.specialist))
+      input.specialist.length === 0 ||
+      input.specialist.length > MAX_TITLE)
   )
     return false;
   if (
@@ -126,10 +135,7 @@ function validProposal(input: MemoryProposal): boolean {
     typeof input.coordinatorAccepted !== "boolean"
   )
     return false;
-  if (
-    input.evidence !== undefined &&
-    (typeof input.evidence !== "string" || input.evidence.length > 1000)
-  )
+  if (input.evidence !== undefined && typeof input.evidence !== "string")
     return false;
   const combined = [input.title, input.summary, input.evidence ?? ""].join(
     "\n",
@@ -152,15 +158,8 @@ export function proposeMemoryTool(
       "A coordinator save of a verified note is automatic with Daddy Auto on, otherwise it needs operator confirmation.",
     parameters: Type.Object(
       {
-        title: Type.String({
-          minLength: 1,
-          maxLength: 120,
-          description: "Single line.",
-        }),
-        summary: Type.String({
-          minLength: 1,
-          maxLength: 2000,
-        }),
+        title: Type.String({ minLength: 1, description: "Single line." }),
+        summary: Type.String({ minLength: 1 }),
         kind: Type.Enum(["finding", "decision"]),
         verified: Type.Boolean({
           description:
@@ -169,7 +168,6 @@ export function proposeMemoryTool(
         specialist: Type.Optional(
           Type.String({
             minLength: 1,
-            maxLength: 80,
             description: "Proposing specialist role.",
           }),
         ),
@@ -186,14 +184,20 @@ export function proposeMemoryTool(
         ),
         evidence: Type.Optional(
           Type.String({
-            maxLength: 1000,
             description: "Exact supporting file, command or brief reference.",
           }),
         ),
       },
       { additionalProperties: false },
     ),
-    async execute(_id, params: MemoryProposal, signal, _onUpdate, ctx) {
+    async execute(_id, given: MemoryProposal, signal, _onUpdate, ctx) {
+      const params: MemoryProposal = {
+        ...given,
+        title: oneLine(given.title),
+        ...(given.specialist === undefined
+          ? {}
+          : { specialist: oneLine(given.specialist) }),
+      };
       // Fail closed on absent model disclosure authority BEFORE validating, reading, or mutating.
       const selected = await managed.get(ctx);
       if (
@@ -215,18 +219,15 @@ export function proposeMemoryTool(
       };
       await guard();
 
-      if (!validProposal(params)) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: "Invalid memory proposal (empty, oversized, multiline title, or secret detected).",
-            },
-          ],
-          details: { status: "rejected" },
-        };
-      }
+      const refused = (text: string) => ({
+        isError: true,
+        content: [{ type: "text" as const, text }],
+        details: { status: "rejected" },
+      });
+      if (!validProposal(params)) return refused(PROPOSAL_INPUT_ERROR);
+      const bytes = Buffer.byteLength(params.summary + (params.evidence ?? ""));
+      if (bytes > MAX_CHECKPOINT_PREVIEW_BYTES)
+        return refused(SIZE_ERRORS.proposal(bytes));
 
       // Reconcile against existing canonical project notes for duplicates/conflicts.
       const found = await searchVault(
@@ -236,11 +237,14 @@ export function proposeMemoryTool(
           filters: { project: ticket.scope.project.path },
         },
         {
-          maxResults: 12,
+          maxResults: 50_000,
+          maxExcerptBytes: 480,
+          maxTotalTextBytes: 1_048_576,
           ...(signal ? { signal } : {}),
         },
       );
       await guard();
+      const wanted = normalize(params.title);
       const candidates: Array<{
         path: string;
         uid?: string;
@@ -249,18 +253,25 @@ export function proposeMemoryTool(
       }> = [];
       if (found.complete) {
         for (const item of found.results) {
+          // Only a note with this title counts, and the first of them decides. A long title comes back cut.
+          const title = normalize(item.title);
+          if (
+            item.titleTruncated ? !wanted.startsWith(title) : title !== wanted
+          )
+            continue;
           const concept = await inspectConcept(
             selected.vault.root,
             { path: item.source.path },
-            { maxContentBytes: 8000, ...(signal ? { signal } : {}) },
+            signal ? { signal } : {},
           );
           if (!concept.ok || !ticket.allows(concept)) continue;
           candidates.push({
             path: concept.source.path,
             ...(concept.uid !== undefined ? { uid: concept.uid } : {}),
-            title: item.title,
+            title: item.titleTruncated ? params.title : item.title,
             excerpt: concept.sourceText,
           });
+          break;
         }
       }
       await guard();
@@ -278,7 +289,10 @@ export function proposeMemoryTool(
               }),
             },
           ],
-          details: reconciled,
+          details: {
+            ...reconciled,
+            existingExcerpt: reconciled.existingExcerpt?.slice(0, 8_000),
+          },
         };
       }
       if (reconciled.status === "conflict") {
@@ -291,13 +305,17 @@ export function proposeMemoryTool(
                 needsDecision: true,
                 existingPath: reconciled.existingPath,
                 existingTitle: reconciled.existingTitle,
-                proposed: params,
+                proposed: echoed(params),
                 message:
                   "Conflicting note with the same title exists; coordinator or operator must reconcile.",
               }),
             },
           ],
-          details: { ...reconciled, needsDecision: true },
+          details: {
+            ...reconciled,
+            existingExcerpt: reconciled.existingExcerpt?.slice(0, 8_000),
+            needsDecision: true,
+          },
         };
       }
 
@@ -320,13 +338,15 @@ export function proposeMemoryTool(
                 uncorroboratedSpecialistFlag: params.verified === true,
                 proposal: {
                   title: params.title,
-                  summary: params.summary,
+                  summary: echo(params.summary),
                   kind: params.kind,
                   verified: params.verified,
                   ...(params.specialist
                     ? { specialist: params.specialist }
                     : {}),
-                  ...(params.evidence ? { evidence: params.evidence } : {}),
+                  ...(params.evidence
+                    ? { evidence: echo(params.evidence) }
+                    : {}),
                 },
                 message:
                   "Specialist proposal reconciled and returned for coordinator review; durable storage requires coordinator acceptance.",
@@ -357,7 +377,9 @@ export function proposeMemoryTool(
           const who = params.specialist ? ` (${params.specialist})` : "";
           approvedToWrite = await ui.ui.confirm(
             `Save Bookie memory proposal${who}?`,
-            `${params.kind.toUpperCase()}: ${params.title}\n\n${params.summary}`,
+            beginningOf(
+              `${params.kind.toUpperCase()}: ${params.title}\n\n${params.summary}`,
+            ),
           );
           if (!approvedToWrite) {
             return {
@@ -385,7 +407,7 @@ export function proposeMemoryTool(
                   status: "needs-approval",
                   needsDecision: true,
                   daddyAutoEnabled,
-                  proposal: params,
+                  proposal: echoed(params),
                   message:
                     "Daddy Auto is off or finding is unverified; operator confirmation is required before writing durable memory.",
                 }),
@@ -438,14 +460,21 @@ export function proposeMemoryTool(
             ...(params.specialist ? [`specialist:${params.specialist}`] : []),
           ],
           sections: {
-            outcome: params.summary,
-            ...(params.evidence ? { evidence: params.evidence } : {}),
+            outcome: wellFormed(params.summary),
+            ...(params.evidence
+              ? { evidence: wellFormed(params.evidence) }
+              : {}),
           },
         },
         ctx.sessionManager.getSessionId(),
         signal,
       );
-      if (!prepared.ok) throw Error("Could not prepare Bookie memory note.");
+      if (!prepared.ok)
+        throw Error(
+          prepared.bytes === undefined
+            ? "Could not prepare Bookie memory note."
+            : SIZE_ERRORS.proposal(prepared.bytes),
+        );
 
       const savedStatus = await withFileMutationQueue(
         resolve(ticket.root, path.slice(1)),

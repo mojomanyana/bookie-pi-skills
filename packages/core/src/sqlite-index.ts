@@ -7,6 +7,13 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import {
+  DEFAULT_MAX_CONCEPT_BYTES,
+  DEFAULT_MAX_YAML_DEPTH,
+} from "./concept-loader.js";
+import { replacedPaths } from "./query-source.js";
+import { parseStrictYamlMapping } from "./strict-yaml.js";
+import { DEFAULT_MAX_VAULT_CONCEPTS } from "./vault-limits.js";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 
 export interface IndexedNote {
@@ -98,7 +105,10 @@ async function openSqlite(dbPath: string): Promise<SqliteDb | undefined> {
   }
 }
 
-function collectMarkdownFiles(root: string, maxFiles = 2000): string[] {
+function collectMarkdownFiles(
+  root: string,
+  maxFiles = DEFAULT_MAX_VAULT_CONCEPTS,
+): string[] {
   const results: string[] = [];
   if (!existsSync(root)) return results;
   const stack = [root];
@@ -166,18 +176,28 @@ function extractSensitivity(content: string): string {
   return match?.[1] ? match[1].toLowerCase() : "restricted";
 }
 
+/** The whole front matter as data. Undefined when it is no valid JSON or YAML. */
+function frontmatterOf(
+  content: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const fm = parseFrontmatterBlock(content);
+  if (!fm) return undefined;
+  const yaml = parseStrictYamlMapping(fm, DEFAULT_MAX_YAML_DEPTH);
+  return parseFrontmatterObject(fm) ?? (yaml.ok ? yaml.value : undefined);
+}
+
 function extractTitle(content: string, fallbackPath: string): string {
   const fm = parseFrontmatterBlock(content);
   if (fm) {
-    const jsonObj = parseFrontmatterObject(fm);
-    if (jsonObj && typeof jsonObj.title === "string" && jsonObj.title.trim()) {
-      return jsonObj.title.trim().slice(0, 140);
+    const title = frontmatterOf(content)?.title;
+    if (typeof title === "string" && title.trim()) {
+      return title.trim();
     }
     const fmTitle = /^\s*title\s*:\s*["']?([^\r\n"']+)["']?\s*$/m.exec(fm);
-    if (fmTitle?.[1]) return fmTitle[1].trim().slice(0, 140);
+    if (fmTitle?.[1]) return fmTitle[1].trim();
   }
   const heading = /^#\s+(.+)$/m.exec(content);
-  if (heading?.[1]) return heading[1].trim().slice(0, 140);
+  if (heading?.[1]) return heading[1].trim();
   return fallbackPath;
 }
 
@@ -187,21 +207,62 @@ function stripFrontmatter(content: string): string {
   return end > 0 ? content.slice(end + 4).trim() : content;
 }
 
+/** A text in parts of at most 4,000 characters that end with a line, or else with a word. */
+const PARTS = /[\s\S]{1,4000}(?:\n|$)|[\s\S]{1,4000}(?=\s)|[\s\S]{1,4000}/gu;
+
+const MAX_WORDS = 200;
+/** Ranking the notes takes longer with every word, so only this many decide. */
+const RANKED_WORDS = 8;
+/** The different words of a message. Of a very long one the first and the last hundred: a pasted text may stand on either side of what is asked. */
 function extractKeywords(raw: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const words = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, " ")
-    .trim()
-    .split(/\s+/);
-  for (const w of words) {
-    if (w.length < 3 || STOPWORDS.has(w) || seen.has(w)) continue;
-    seen.add(w);
-    out.push(w);
-    if (out.length >= 8) break;
+  const words = (raw.toLowerCase().match(/[a-z0-9_]{3,}/gu) ?? []).filter(
+    (word) => !STOPWORDS.has(word),
+  );
+  const first = [...new Set(words)];
+  if (first.length <= MAX_WORDS) return first;
+  const last = [...new Set(words.reverse())];
+  const half = MAX_WORDS / 2;
+  return [...new Set([...first.slice(0, half), ...last.slice(0, half)])];
+}
+
+/**
+ * Gives each of these notes an excerpt from the place where the words stand. The time of SQLite's excerpt grows with the
+ * square of the hits in a text, up to minutes for a long log, so it only gets small parts of the notes to read.
+ */
+function addExcerpts(
+  db: SqliteDb,
+  rows: Record<string, unknown>[],
+  words: readonly string[],
+): void {
+  db.exec(`
+    PRAGMA temp_store = MEMORY;
+    BEGIN;
+    CREATE VIRTUAL TABLE temp.part USING fts5(
+      note UNINDEXED,
+      text,
+      tokenize = 'porter unicode61'
+    );
+  `);
+  const body = db.prepare("SELECT body FROM note_fts WHERE rowid = ?");
+  const add = db.prepare("INSERT INTO temp.part (note, text) VALUES (?, ?)");
+  const best = db.prepare(
+    `SELECT snippet(part, 1, '', '', '…', 28) AS snippet
+     FROM temp.part WHERE part MATCH ? AND note = ? ORDER BY rank LIMIT 1`,
+  );
+  const any = words.map((word) => `"${word}"*`).join(" OR ");
+  for (const row of rows) {
+    const text = String(body.all(row.id)[0]?.body ?? "");
+    const parts = text.match(PARTS) ?? [];
+    for (const [n, part] of parts.entries())
+      add.run(
+        row.id,
+        (n > 0 ? "…" : "") + part + (n < parts.length - 1 ? "…" : ""),
+      );
+    // When the words stand in the title only, the beginning of the text.
+    row.snippet =
+      best.all(any, row.id)[0]?.snippet ?? /^[\s\S]{0,220}/u.exec(text)?.[0];
   }
-  return out;
+  db.exec("ROLLBACK");
 }
 
 /**
@@ -223,15 +284,18 @@ export async function queryVaultFts(
   const db = await openSqlite(indexDbPath);
   if (!db) return [];
   try {
+    // An earlier version keeps its own tables, doc_meta and doc_fts, in the same file. They stay as they are: with whole
+    // long notes in them its reminder would take a minute.
     db.exec(`
-      CREATE TABLE IF NOT EXISTS doc_meta (
+      CREATE TABLE IF NOT EXISTS note_meta (
         path TEXT PRIMARY KEY,
         mtime_ms INTEGER NOT NULL,
         sha256 TEXT NOT NULL,
         title TEXT NOT NULL,
-        sensitivity TEXT NOT NULL
+        sensitivity TEXT NOT NULL,
+        replaces TEXT NOT NULL
       );
-      CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
+      CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
         path UNINDEXED,
         title,
         body,
@@ -239,27 +303,30 @@ export async function queryVaultFts(
       );
     `);
 
-    const existingRows = db
-      .prepare("SELECT path, mtime_ms FROM doc_meta")
-      .all();
-    const existing = new Map<string, number>();
-    for (const row of existingRows) {
-      existing.set(String(row.path), Number(row.mtime_ms));
-    }
-
     const files = collectMarkdownFiles(vaultDir);
     const seen = new Set<string>();
-    const upsertMeta = db.prepare(
-      "INSERT OR REPLACE INTO doc_meta (path, mtime_ms, sha256, title, sensitivity) VALUES (?, ?, ?, ?, ?)",
+    const insertMeta = db.prepare(
+      "INSERT INTO note_meta (path, mtime_ms, sha256, title, sensitivity, replaces) VALUES (?, ?, ?, ?, ?, ?)",
     );
-    const deleteMeta = db.prepare("DELETE FROM doc_meta WHERE path = ?");
-    const deleteFts = db.prepare("DELETE FROM doc_fts WHERE path = ?");
+    const deleteMeta = db.prepare("DELETE FROM note_meta WHERE path = ?");
+    const deleteFts = db.prepare("DELETE FROM note_fts WHERE path = ?");
+    /** Looks through all texts, so it is only for a note that is there. */
+    const forget = (path: string) => {
+      deleteMeta.run(path);
+      deleteFts.run(path);
+    };
     const insertFts = db.prepare(
-      "INSERT INTO doc_fts (path, title, body) VALUES (?, ?, ?)",
+      "INSERT INTO note_fts (path, title, body) VALUES (?, ?, ?)",
     );
 
     db.exec("BEGIN IMMEDIATE");
     try {
+      // Read only now, because until here another session may have put the same notes in.
+      const existing = new Map<string, number>();
+      for (const row of db
+        .prepare("SELECT path, mtime_ms FROM note_meta")
+        .all())
+        existing.set(String(row.path), Number(row.mtime_ms));
       for (const full of files) {
         const rel = relative(vaultDir, full).replace(/\\/g, "/");
         let st;
@@ -268,7 +335,7 @@ export async function queryVaultFts(
         } catch {
           continue;
         }
-        if (st.size > 512 * 1024) continue;
+        if (st.size > DEFAULT_MAX_CONCEPT_BYTES) continue;
         const mtimeMs = Math.floor(st.mtimeMs);
         if (existing.get(rel) === mtimeMs) {
           seen.add(rel);
@@ -282,26 +349,26 @@ export async function queryVaultFts(
         }
         const sensitivity = extractSensitivity(raw);
         const title = extractTitle(raw, rel);
-        const body = stripFrontmatter(raw).slice(0, 32_000);
+        const body = stripFrontmatter(raw);
         // Fail closed: never index excluded/restricted/secret-bearing notes into FTS.
-        if (!allowed.has(sensitivity) || containsDetectedSecret(raw)) {
-          deleteMeta.run(rel);
-          deleteFts.run(rel);
-          continue;
-        }
+        if (!allowed.has(sensitivity) || containsDetectedSecret(raw)) continue;
         seen.add(rel);
         const sha = createHash("sha256").update(raw).digest("hex");
-        upsertMeta.run(rel, mtimeMs, sha, title, sensitivity);
-        deleteFts.run(rel);
+        const replaces = replacedPaths(frontmatterOf(raw) ?? {});
+        if (existing.has(rel)) forget(rel);
+        insertMeta.run(
+          rel,
+          mtimeMs,
+          sha,
+          title,
+          sensitivity,
+          JSON.stringify(replaces.map((path) => path.slice(1))),
+        );
         insertFts.run(rel, title, body);
       }
 
-      for (const stalePath of existing.keys()) {
-        if (!seen.has(stalePath)) {
-          deleteMeta.run(stalePath);
-          deleteFts.run(stalePath);
-        }
-      }
+      for (const stalePath of existing.keys())
+        if (!seen.has(stalePath)) forget(stalePath);
       db.exec("COMMIT");
     } catch (txErr) {
       try {
@@ -316,17 +383,36 @@ export async function queryVaultFts(
     const allowedList = [...allowed];
     if (allowedList.length === 0) return [];
     const placeholders = allowedList.map(() => "?").join(",");
+    // A note that a later one replaces stays findable, but takes no place here.
+    const current =
+      "m.path NOT IN (SELECT r.value FROM note_meta later, json_each(later.replaces) r)";
 
-    const keywords = extractKeywords(query);
+    const words = extractKeywords(query);
+    let keywords = words;
+    if (words.length > RANKED_WORDS) {
+      // The words that the fewest notes hold say most about what a long message asks for.
+      const holding = db.prepare(
+        "SELECT count(*) AS notes FROM note_fts WHERE note_fts MATCH ?",
+      );
+      keywords = words
+        .map((word) => ({
+          word,
+          notes: Number(holding.all(`"${word}"*`)[0]?.notes ?? 0),
+        }))
+        .filter(({ notes }) => notes > 0)
+        .sort((left, right) => left.notes - right.notes)
+        .slice(0, RANKED_WORDS)
+        .map(({ word }) => word);
+      if (keywords.length === 0) return [];
+    }
     const runMatch = (expr: string) =>
       db
         .prepare(
-          `SELECT f.path, f.title, m.mtime_ms,
-                  snippet(doc_fts, 2, '', '', '…', 28) AS snippet,
-                  bm25(doc_fts) AS rank
-           FROM doc_fts f
-           JOIN doc_meta m ON m.path = f.path
-           WHERE doc_fts MATCH ? AND m.sensitivity IN (${placeholders})
+          `SELECT f.rowid AS id, f.path, f.title, m.mtime_ms,
+                  bm25(note_fts) AS rank
+           FROM note_fts f
+           JOIN note_meta m ON m.path = f.path
+           WHERE note_fts MATCH ? AND m.sensitivity IN (${placeholders}) AND ${current}
            ORDER BY rank ASC, m.mtime_ms DESC
            LIMIT ?`,
         )
@@ -337,8 +423,8 @@ export async function queryVaultFts(
       rows = db
         .prepare(
           `SELECT m.path, m.title, m.mtime_ms, substr(f.body, 1, 220) AS snippet, 0 AS rank
-           FROM doc_meta m JOIN doc_fts f ON f.path = m.path
-           WHERE m.sensitivity IN (${placeholders})
+           FROM note_meta m JOIN note_fts f ON f.path = m.path
+           WHERE m.sensitivity IN (${placeholders}) AND ${current}
            ORDER BY m.mtime_ms DESC LIMIT ?`,
         )
         .all(...allowedList, capped);
@@ -350,6 +436,7 @@ export async function queryVaultFts(
         const orExpr = keywords.map((t) => `"${t}"*`).join(" OR ");
         rows = runMatch(orExpr);
       }
+      addExcerpts(db, rows, keywords);
     }
 
     return rows

@@ -52,7 +52,7 @@ All seven required sections must be present, with “None” or “Not yet obser
 | `next-action` | Current phase and the next useful authorized action. |
 | `source-session` (optional) | Actual available session identity and source locators. |
 
-Labels must be declared by the vault. Routine standing capture covers only permitted public/internal summaries for the exact selected Project revision; it does not make unknown or personal data safe. Do not relabel a fragment to make it pass. Core preparation still filters excluded fragments and rejects detected secrets. The 24,000-byte checkpoint preview bound is a maximum, not a target.
+Labels must be declared by the vault. Routine standing capture covers only permitted public/internal summaries for the exact selected Project revision; it does not make unknown or personal data safe. Do not relabel a fragment to make it pass. Core preparation still filters excluded fragments and rejects detected secrets. The 400,000-byte checkpoint preview bound is a maximum, not a target.
 
 Call `bookie_checkpoint` with `vault`, `requestPath` and `timing: now` for immediate capture through existing confirmation/standing permission. Use `before-compaction` only for an explicitly desired staged checkpoint; it still asks at compaction. There is no background or every-turn save.
 

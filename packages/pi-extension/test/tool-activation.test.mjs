@@ -10,14 +10,11 @@ import {
   contextualToolsFor,
 } from "../dist/tool-activation.js";
 
-const TURN1 = [
-  "bookie_checkpoint",
-  "bookie_read",
-  "bookie_remember",
-  "bookie_search",
-];
+const TURN1 = ["bookie_remember", "bookie_search"];
 const CONTEXTUAL = [
+  "bookie_checkpoint",
   "bookie_propose_memory",
+  "bookie_read",
   "bookie_reference_read",
   "bookie_task_history",
 ];
@@ -56,7 +53,7 @@ function host(t, env = {}, branch = []) {
   return { tools, emit, bookie, active: () => active };
 }
 
-test("every Bookie tool registers deferred; the first request declares only the everyday four", async (t) => {
+test("every Bookie tool registers deferred; the first request declares only save and search", async (t) => {
   assert.deepEqual([...BOOKIE_TURN1_TOOLS].sort(), TURN1);
   assert.deepEqual([...BOOKIE_CONTEXTUAL_TOOLS].sort(), CONTEXTUAL);
   const h = host(t);
@@ -68,7 +65,7 @@ test("every Bookie tool registers deferred; the first request declares only the 
   assert.ok(h.active().includes("read") && h.active().includes("bash"));
 });
 
-test("a successful memory lookup declares the reference and task-history companions", async (t) => {
+test("a successful memory lookup declares the reader", async (t) => {
   const h = host(t);
   await h.emit("session_start");
   await h.emit("tool_result", {
@@ -78,14 +75,11 @@ test("a successful memory lookup declares the reference and task-history compani
   });
   assert.deepEqual(h.bookie(), TURN1);
   await h.emit("tool_result", {
-    toolName: "bookie_read",
+    toolName: "bookie_search",
     isError: false,
     content: [{ type: "text", text: "{}" }],
   });
-  assert.deepEqual(
-    h.bookie(),
-    [...TURN1, "bookie_reference_read", "bookie_task_history"].sort(),
-  );
+  assert.deepEqual(h.bookie(), [...TURN1, "bookie_read"].sort());
 });
 
 test("a prompt, a tool result or a nested call naming a deferred tool declares only that tool", async (t) => {
@@ -115,6 +109,27 @@ test("a prompt, a tool result or a nested call naming a deferred tool declares o
     content: [{ type: "text", text: '{"status":"proposed"}' }],
   });
   assert.deepEqual(nested.bookie(), [...TURN1, "bookie_propose_memory"].sort());
+});
+
+test("a tool that is named behind a very long log is declared as well", async (t) => {
+  const log = "The gate stays shut at low tide.\n".repeat(20_000);
+  const h = host(t);
+  await h.emit("session_start");
+  await h.emit("before_agent_start", {
+    prompt: log + "Save this with bookie_checkpoint.",
+  });
+  await h.emit("tool_result", {
+    toolName: "read",
+    isError: false,
+    content: [
+      { type: "text", text: log },
+      { type: "text", text: "See bookie_task_history." },
+    ],
+  });
+  assert.deepEqual(
+    h.bookie(),
+    [...TURN1, "bookie_checkpoint", "bookie_task_history"].sort(),
+  );
 });
 
 test("a resumed branch declares what it already needed from the first request", async (t) => {
@@ -164,18 +179,29 @@ test("PI_BOOKIE_EAGER_TOOLS restores all seven on the first request; PI_BOOKIE_D
   assert.deepEqual(deferred.bookie(), []);
 });
 
-test("loading the bookie-continuity skill declares every contextual tool", async () => {
-  const skill = await readFile(
-    resolve(import.meta.dirname, "../skills/bookie-continuity/SKILL.md"),
-    "utf8",
-  );
-  assert.deepEqual(
+test("loading the bookie-continuity skill declares every contextual tool, its recipe the checkpoint tool", async () => {
+  const named = async (file) =>
     contextualToolsFor({
       role: "toolResult",
       toolName: "read",
       isError: false,
-      content: [{ type: "text", text: skill }],
-    }).sort(),
-    CONTEXTUAL,
+      content: [
+        {
+          type: "text",
+          text: await readFile(
+            resolve(import.meta.dirname, "../skills/bookie-continuity", file),
+            "utf8",
+          ),
+        },
+      ],
+    }).sort();
+  assert.deepEqual(
+    await named("SKILL.md"),
+    CONTEXTUAL.filter((name) => name !== "bookie_checkpoint"),
+  );
+  assert.ok(
+    (await named("references/checkpoint-recipe.md")).includes(
+      "bookie_checkpoint",
+    ),
   );
 });

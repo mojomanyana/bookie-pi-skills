@@ -1224,10 +1224,13 @@ test("a missing review producer warns independently and does not undo a confirme
     await next.reattach({ confirm: true });
     const warning =
       "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.";
-    const until = Date.now() + 7000;
-    while (!next.notices.includes(warning) && Date.now() < until)
+    // The producer gets a second chance after ten seconds: on a slow first
+    // start one late answer is no reason for a warning.
+    const asked = Date.now();
+    while (!next.notices.includes(warning) && Date.now() < asked + 25_000)
       await new Promise((resolve) => setTimeout(resolve, 25));
     assert.ok(next.notices.includes(warning));
+    assert.ok(Date.now() - asked > 9000, "warned after the first try");
     assert.equal(
       next.notices.filter(
         (line) =>
@@ -1453,9 +1456,9 @@ test("re-attach is never offered to the model: it is no tool and appears in no i
   const [prompt] = (
     await session.event("before_agent_start", { systemPrompt: "base" })
   ).filter(Boolean);
-  assert.match(prompt.systemPrompt, /Bookie project memory is ready/u);
+  assert.match(prompt.systemPrompt, /Saved project notes are history/u);
   assert.equal(/re-?attach/iu.test(prompt.systemPrompt), false);
-  const context = await session.event("context", {
+  const context = await session.event("context_with_system", {
     messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
   });
   assert.equal(/re-?attach/iu.test(JSON.stringify(context)), false);

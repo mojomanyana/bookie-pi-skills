@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -10,6 +12,7 @@ import {
 import type { createManagedMemory } from "./managed-memory.js";
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
 import { loadEcosystemConfig } from "./ecosystem-config.js";
+import { shorten } from "./open-choice.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
 
 type Managed = ReturnType<typeof createManagedMemory>;
@@ -17,9 +20,9 @@ type Disclosure = ReturnType<typeof createDisclosureAuthority>;
 type Ticket = Awaited<ReturnType<Disclosure["capture"]>>;
 type Locator = { path: string; stamp: string; snippet: string };
 type Visible = {
-  ticket: Ticket;
   id: string;
-  sources: Locator[];
+  /** The text for the next request; throws when it may no longer be shown. */
+  content(): Promise<string>;
   time: number;
   user?: number;
   epoch: number;
@@ -31,19 +34,20 @@ const kind = "bookie-project-reminder-v1";
 const plain = (x: string) => x.replace(/\s+/gu, " ").trim();
 const safe = (x: string) =>
   !containsDetectedSecret(x) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(x);
+/**
+ * A title and its excerpt stand in one line, so they are judged together, and each line by itself, so that one note about
+ * a token does not silence the others. One or two words after the heading that a saved note begins with may be the
+ * value itself: "Staging password" and "hunter2". A sentence is none, unless a word in it looks like a key.
+ */
+export const holdsSecret = (name: string, excerpt: string) => {
+  const text = excerpt.replace(/^# Outcome /u, "");
+  const value = /^[^\s…]+(?:\s+[^\s…]+)?(?<!\.)(?=\s+#\s|\s*$)/u.test(text);
+  return containsDetectedSecret(name + (value ? ": " : ": see ") + text);
+};
 async function source(ticket: Ticket, path: string) {
-  if (
-    !path.startsWith("/") ||
-    path.startsWith("//") ||
-    !safe(path) ||
-    path.length > 400
-  )
+  if (!path.startsWith("/") || path.startsWith("//") || !safe(path))
     throw unavailable();
-  const item = await inspectConcept(
-    ticket.root,
-    { path },
-    { maxContentBytes: 32000 },
-  );
+  const item = await inspectConcept(ticket.root, { path });
   if (
     !item.ok ||
     item.source.path !== path ||
@@ -55,10 +59,15 @@ async function source(ticket: Ticket, path: string) {
   const raw = loadConcept(Buffer.from(item.sourceText), { file: path });
   if (!raw.ok) throw unavailable();
   const name = raw.concept.frontmatter.title;
-  if (typeof name !== "string" || !safe(name) || name.length > 200)
-    throw unavailable();
+  if (typeof name !== "string" || !safe(name)) throw unavailable();
+  const own = raw.concept.frontmatter.bookie;
+  const at =
+    typeof own === "object" && own !== null && "occurred_at" in own
+      ? String(own.occurred_at)
+      : "";
   return {
     name,
+    day: /^\d{4}-\d\d-\d\d(?=T)/u.exec(at)?.[0],
     body: plain(raw.concept.bodyText),
     stamp: item.source.sourceHash,
   };
@@ -98,15 +107,18 @@ export function transientRecall(
     return { installed, allowed };
   }
   function valid(ctx: ExtensionContext) {
+    const { installed, allowed } = availability(ctx);
     return (
       !ctx.signal?.aborted &&
       ctx.hasUI &&
       ctx.mode === "tui" &&
       ctx.isProjectTrusted?.() === true &&
       !process.env.PRINCIPAL_SESSION_PRIVATE &&
-      !process.env.PRINCIPAL_DIRECTOR_OFF &&
-      !process.env.PRINCIPAL_TODAY_OFF &&
-      availability(ctx).allowed &&
+      // The Director of version 4 decides about its windows. Where it is not installed, nobody has to allow it.
+      (!installed ||
+        (allowed &&
+          !process.env.PRINCIPAL_DIRECTOR_OFF &&
+          !process.env.PRINCIPAL_TODAY_OFF)) &&
       loadEcosystemConfig().bookie?.autoRecall !== false &&
       disclosure.canManage() &&
       managed.isAutoEnabled(ctx)
@@ -126,10 +138,11 @@ export function transientRecall(
     for (const hit of hits.slice(0, 3)) {
       const path = hit.path.startsWith("/") ? hit.path : "/" + hit.path;
       try {
-        const { body, stamp } = await source(ticket, path);
+        const { name, body, stamp } = await source(ticket, path);
         const excerpt = plain(hit.snippet.replace(/^…|…$/gu, ""));
         // An outdated or tampered index must never reintroduce an old excerpt.
         if (!excerpt || !safe(excerpt) || !body.includes(excerpt)) continue;
+        if (holdsSecret(name, hit.snippet)) continue;
         sources.push({ path, stamp, snippet: excerpt.slice(0, 1200) });
       } catch {
         /* A withheld source contributes nothing. */
@@ -143,7 +156,56 @@ export function transientRecall(
       id !== ctx.sessionManager.getSessionId()
     )
       return false;
-    snapshot = { ticket, sources, id, time: Date.now(), epoch: n };
+    const content = () => reread(ticket, sources);
+    snapshot = { content, id, time: Date.now(), epoch: n };
+    return true;
+  }
+  async function reread(ticket: Ticket, sources: readonly Locator[]) {
+    await ticket.assertCurrent();
+    let content = title;
+    for (const { path, stamp, snippet } of sources) {
+      const current = await source(ticket, path);
+      if (stamp !== current.stamp || !current.body.includes(snippet))
+        throw unavailable();
+      // Two versions of a fact can come back: the day tells which one is newer.
+      const saved = current.day ? ", saved " + current.day : "";
+      const name = shorten(current.name, 200);
+      const prefix = "\n- " + name + " (" + path + saved + "): ";
+      const room = 1400 - content.length - prefix.length;
+      if (room > 0) content += prefix + snippet.slice(0, room);
+    }
+    if (content === title) throw unavailable();
+    await ticket.assertCurrent();
+    return content;
+  }
+  /**
+   * The same place for a reminder where no other package decides about the windows. In the system prompt it would be gone
+   * with the next message, and the provider would have to read everything again instead of taking it from its cache.
+   * Before each request only these few files are looked at: reading all notes again takes a second for some hundred.
+   */
+  async function keep(
+    ctx: ExtensionContext,
+    text: string,
+    root: string,
+    paths: readonly string[],
+  ) {
+    if (availability(ctx).installed || !valid(ctx)) return false;
+    const n = epoch,
+      id = ctx.sessionManager.getSessionId();
+    if (!id) return false;
+    const look = async () => {
+      const files = paths.map((path) => stat(join(root, path)));
+      return (await Promise.all(files))
+        .map((f) => [f.ino, f.size, f.mtimeMs].join(" "))
+        .join("\n");
+    };
+    const before = await look();
+    if (n !== epoch || id !== ctx.sessionManager.getSessionId()) return false;
+    const content = async () => {
+      if ((await look()) !== before) throw unavailable();
+      return text;
+    };
+    snapshot = { content, id, time: Date.now(), epoch: n };
     return true;
   }
   pi.on("context_with_system", async (ev, ctx) => {
@@ -176,19 +238,7 @@ export function transientRecall(
       )
         throw unavailable();
       s.user = selected.timestamp;
-      await s.ticket.assertCurrent();
-      let content = title;
-      for (const { path, stamp, snippet } of s.sources) {
-        const current = await source(s.ticket, path);
-        if (stamp !== current.stamp || !current.body.includes(snippet))
-          throw unavailable();
-        const prefix = "\n- " + current.name + " (" + path + "): ";
-        const room = 1400 - content.length - prefix.length;
-        if (room > 0) content += prefix + snippet.slice(0, room);
-      }
-      if (content === title || containsDetectedSecret(content))
-        throw unavailable();
-      await s.ticket.assertCurrent();
+      const content = await s.content();
       check();
       const messages = [...ev.messages];
       messages.splice(at, 0, {
@@ -202,8 +252,10 @@ export function transientRecall(
       });
       return { messages };
     } catch {
-      if (snapshot === s) clear();
+      // After Escape Pi asks once more, for a request that is never sent.
+      // The reminder keeps its place in the ones that follow.
+      if (snapshot === s && !ctx.signal?.aborted) clear();
     }
   });
-  return { availability, bind, clear, valid };
+  return { availability, bind, keep, clear, valid };
 }

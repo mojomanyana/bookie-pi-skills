@@ -80,6 +80,10 @@ export interface TaskHistoryView extends TaskSelection {
   lastCheckpoint?: ObservedCheckpoint;
   recentProgress?: NonNullable<TaskHistoryView["lastObservation"]>[];
 }
+/** What one archive may hold: the work of many years. Its size protects the memory of the computer. */
+export const maxTaskBundleBytes = 256 * 1024 * 1024;
+export const MAX_ARCHIVE_TASKS = 5_000;
+export const MAX_ARCHIVE_ROWS = 500_000;
 const invalid = () =>
   Error("Task history is unavailable, invalid or no longer selected.");
 const conflict = () =>
@@ -210,22 +214,18 @@ function taskTitle(row: Record<string, unknown>) {
 function readTaskRecords(db: HistoryDatabase, taskId: string, title: string) {
   const events = db
     .prepare(
-      "SELECT o.id,o.instant,o.payload,r.source_seq FROM observations o LEFT JOIN replay_sources r ON o.id=r.id WHERE o.task=? ORDER BY o.instant,o.seq LIMIT 10001",
+      "SELECT o.id,o.instant,o.payload,r.source_seq FROM observations o LEFT JOIN replay_sources r ON o.id=r.id WHERE o.task=? ORDER BY o.instant,o.seq LIMIT ?",
     )
-    .all(taskId);
+    .all(taskId, MAX_ARCHIVE_ROWS + 1);
   const captures = db
     .prepare(
-      "SELECT id,instant,manifest,boundary,object FROM checkpoints WHERE task=? ORDER BY seq LIMIT 1025",
+      "SELECT id,instant,manifest,boundary,object FROM checkpoints WHERE task=? ORDER BY seq LIMIT ?",
     )
-    .all(taskId);
-  if (
-    events.length > 10000 ||
-    captures.length > 1024 ||
-    captures.some((c) => c.object === null)
-  )
-    throw Error(
-      "Task export exceeds its limit or checkpoint publication is pending.",
-    );
+    .all(taskId, MAX_ARCHIVE_ROWS + 1);
+  if (events.length > MAX_ARCHIVE_ROWS || captures.length > MAX_ARCHIVE_ROWS)
+    throw Error("Task export exceeds the supported record count.");
+  if (captures.some((c) => c.object === null))
+    throw Error("Task export: checkpoint publication is pending.");
   return {
     taskId,
     title,
@@ -264,12 +264,12 @@ function collectTree(
   const descendants = db
     .prepare(
       `WITH RECURSIVE included(id) AS
-          (SELECT ? UNION SELECT c.child FROM task_children c JOIN included i ON c.parent=i.id LIMIT 129)
+          (SELECT ? UNION SELECT c.child FROM task_children c JOIN included i ON c.parent=i.id LIMIT ${MAX_ARCHIVE_TASKS + 1})
           SELECT t.id AS taskId,t.title,c.parent FROM included i JOIN tasks t ON t.id=i.id
           JOIN task_children c ON c.child=i.id WHERE i.id<>? ORDER BY t.rowid`,
     )
     .all(current.taskId, current.taskId);
-  if (descendants.length >= 128)
+  if (descendants.length >= MAX_ARCHIVE_TASKS)
     throw Error("Task export exceeds the supported subtask count.");
   const top = readTaskRecords(db, current.taskId, current.title);
   let events = top.observations.length,
@@ -280,7 +280,7 @@ function collectTree(
     const records = readTaskRecords(db, child.taskId, child.title);
     events += records.observations.length;
     captures += records.checkpoints.length;
-    if (events > 10000 || captures > 1024)
+    if (events > MAX_ARCHIVE_ROWS || captures > MAX_ARCHIVE_ROWS)
       throw Error("Task export exceeds the supported record count.");
     return { ...records, parentId: row.parent };
   });
@@ -359,9 +359,12 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
     write: boolean,
     action: (db: DatabaseSync) => T,
   ): Promise<T | undefined> {
-    await scope.assertCurrent();
     await assertPrivate(base, "dir");
-    if (!(await privateFile(path, write))) return;
+    if (!(await privateFile(path, false))) {
+      await scope.assertCurrent();
+      if (!write) return;
+      await privateFile(path, true);
+    }
     for (const suffix of ["-journal", "-wal", "-shm"]) {
       try {
         await assertPrivate(path + suffix, "file");
@@ -370,6 +373,7 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
       }
     }
     const { DatabaseSync } = await import("node:sqlite");
+    // One look at the permission, right before the database it protects is opened.
     await scope.assertCurrent();
     const db = new DatabaseSync(path, { readOnly: !write });
     try {
@@ -423,9 +427,8 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
         return selectedRow(db)!;
       }))!;
     },
-    list: async (limit = 100) => {
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 101)
-        throw invalid();
+    list: async (limit = 100_000) => {
+      if (!Number.isSafeInteger(limit) || limit < 1) throw invalid();
       return (
         (await use(false, (db) =>
           db
@@ -805,7 +808,6 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
       const edge = JSON.stringify(fileBoundary(boundary));
       const retained = new Map<string, Buffer>();
       const expected = new Set<string>();
-      let total = 0;
       if (
         manifest.version !== 1 ||
         manifest.coverage !== "explicit-working-files" ||
@@ -837,12 +839,10 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
         const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         if (text.includes("\u0000") || containsDetectedSecret(text))
           throw invalid();
-        total += bytes.length;
         expected.add(e.digest);
         retained.set(e.digest, bytes);
       }
-      if (total > 4 * 1024 * 1024 || expected.size !== snapshot.blobs.size)
-        throw invalid();
+      if (expected.size !== snapshot.blobs.size) throw invalid();
 
       return (await use(true, (db) => {
         requireSelection(db, task);
@@ -1002,11 +1002,11 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
             ? [current]
             : db
                 .prepare(
-                  "SELECT t.id AS taskId,t.title FROM tasks t LEFT JOIN task_children c ON c.child=t.id WHERE c.child IS NULL ORDER BY t.id LIMIT 129",
+                  "SELECT t.id AS taskId,t.title FROM tasks t LEFT JOIN task_children c ON c.child=t.id WHERE c.child IS NULL ORDER BY t.id LIMIT ?",
                 )
-                .all()
+                .all(MAX_ARCHIVE_TASKS + 1)
                 .map(taskTitle);
-        if (roots.length > 128)
+        if (roots.length > MAX_ARCHIVE_TASKS)
           throw Error("Project archive exceeds its task limit.");
         const trees: ReturnType<typeof collectTree>[] = [];
         const links: { taskId: string; path: string; sourceHash: string }[] =
@@ -1020,15 +1020,19 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
             total++;
             observations += member.observations.length;
             captures += member.checkpoints.length;
-            if (total > 128 || observations > 10000 || captures > 1024)
+            if (
+              total > MAX_ARCHIVE_TASKS ||
+              observations > MAX_ARCHIVE_ROWS ||
+              captures > MAX_ARCHIVE_ROWS
+            )
               throw Error("Project archive exceeds its history limits.");
             const rows = db
               .prepare(
-                "SELECT path,digest FROM note_links WHERE task=? ORDER BY path,digest LIMIT 1025",
+                "SELECT path,digest FROM note_links WHERE task=? ORDER BY path,digest LIMIT ?",
               )
-              .all(member.taskId);
+              .all(member.taskId, MAX_ARCHIVE_ROWS + 1);
             for (const row of rows) {
-              if (links.length >= 1024)
+              if (links.length >= MAX_ARCHIVE_ROWS)
                 throw Error(
                   "Project archive exceeds its memory reference limit.",
                 );
@@ -1062,8 +1066,8 @@ export async function openTaskHistory(scope: TaskHistoryScope) {
         !/^PRJ-[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(project) ||
         !validId(task) ||
         !/^[0-9a-f]{64}$/u.test(id) ||
-        Buffer.byteLength(payload) > 32 * 1024 * 1024 ||
-        facts.length > 11024
+        Buffer.byteLength(payload) > maxTaskBundleBytes ||
+        facts.length > 2 * MAX_ARCHIVE_ROWS
       )
         throw invalid();
       return (await use(true, (db) => {

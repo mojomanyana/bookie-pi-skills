@@ -15,6 +15,13 @@ import {
 import type { createManagedMemory } from "./managed-memory.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
+import { MAX_LINE, MAX_TITLE, shorten } from "./open-choice.js";
+
+/** What the model for summaries reads at most: this many answers, and this many characters in all. */
+const RECENT_ANSWERS = 20;
+const MAX_DIGEST = 60_000;
+/** Only a model that repeats itself without end writes more. A note file above 1 MiB would block the whole memory. */
+const MAX_SUMMARY = 100_000;
 
 interface DistillationMessage {
   content?: Array<{ type?: string; text?: string }>;
@@ -88,23 +95,30 @@ function messageText(content: unknown): string {
     .join(" ");
 }
 
-function collectBranchDigest(ctx: ExtensionContext): string {
+/** One message for the summary. A message that seems to hold a key is left out, and the others still count. */
+function messageLine(content: unknown): string {
+  const text = messageText(content).replace(/\s+/g, " ").trim();
+  return containsDetectedSecret(text)
+    ? "(left out: this message seems to hold a password or a key)"
+    : shorten(text, MAX_LINE);
+}
+
+function collectBranchDigest(ctx: ExtensionContext, max = MAX_DIGEST): string {
   const branch = ctx.sessionManager?.getBranch?.() ?? [];
   // A single user request can drive hundreds of tool turns. Preserve its intent and
   // a bounded recent activity summary. Tool arguments, output and reasoning stay private.
-  const recent: string[] = [];
+  const recent: unknown[] = [];
   const counts = new Map<string, { ok: number; failed: number }>();
   const task = branch.findLast(
     (entry) => entry.type === "message" && entry.message.role === "user",
   );
   const taskText =
     task?.type === "message" && task.message.role === "user"
-      ? messageText(task.message.content)
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 500)
+      ? messageLine(task.message.content)
       : "";
-  for (const entry of branch.slice(-128)) {
+  // What came before the last compaction is in an earlier checkpoint.
+  const start = branch.findLastIndex((entry) => entry.type === "compaction");
+  for (const entry of branch.slice(start + 1)) {
     if (entry.type !== "message") continue;
     const message = entry.message;
     if (message.role === "toolResult") {
@@ -116,27 +130,27 @@ function collectBranchDigest(ctx: ExtensionContext): string {
       else count.ok++;
       counts.set(name, count);
     } else if (message.role === "assistant") {
-      const text = messageText(message.content)
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 500);
-      if (text) recent.push(text);
+      if (messageText(message.content).trim()) recent.push(message.content);
     }
   }
-  const lines = taskText ? [`USER: ${taskText}`] : [];
-  for (const text of recent.slice(-8)) lines.push(`ASSISTANT: ${text}`);
-  if (counts.size)
-    lines.push(
-      "Observed recent tool results: " +
-        [...counts]
-          .slice(0, 20)
-          .map(
-            ([name, count]) =>
-              `${name} (${count.ok} OK, ${count.failed} failed)`,
-          )
-          .join(", "),
-    );
-  return lines.join("\n").slice(0, 6000);
+  const answers = recent
+    .slice(-RECENT_ANSWERS)
+    .map((content) => `ASSISTANT: ${messageLine(content)}`);
+  const tools = [...counts]
+    .map(([name, { ok, failed }]) => `${name} (${ok} OK, ${failed} failed)`)
+    .join(", ");
+  const digest = () => {
+    const leftOut = recent.length - answers.length;
+    return [
+      ...(taskText ? [`USER: ${taskText}`] : []),
+      ...(leftOut ? [`(${leftOut} earlier answers are left out)`] : []),
+      ...answers,
+      ...(tools ? [`Observed recent tool results: ${tools}`] : []),
+    ].join("\n");
+  };
+  // The task comes first and the latest answers count most: the oldest answers go.
+  while (digest().length > max && answers.length > 1) answers.shift();
+  return shorten(digest(), max);
 }
 
 function slugTitle(raw: string): string {
@@ -191,13 +205,16 @@ export async function distillSessionCheckpoint(
   if (!model || typeof registry?.streamSimple !== "function") {
     return { saved: false, reason: "model-unavailable" };
   }
+  // A small model gets no more than it can read. One token holds two characters or more.
+  const { contextWindow } = model as { contextWindow?: number };
+  const room = Math.min(MAX_DIGEST, (contextWindow ?? MAX_DIGEST) * 2);
   const prompt = [
     "Distill this recent coding session into ONE concise project memory checkpoint.",
     'Return JSON only: {"title": "short title <=80 chars", "summary": "2-4 concise sentences covering key decisions, root causes, files changed, and open next steps"}.',
     "Distinguish requested work from verified outcomes. Tool counts alone do not establish completion. Omit unsupported claims.",
     "Never include secrets, tokens, or credentials.",
     "",
-    digest,
+    digest.length > room ? collectBranchDigest(ctx, room) : digest,
   ].join("\n");
   let message: DistillationMessage;
   try {
@@ -244,14 +261,11 @@ export async function distillSessionCheckpoint(
   }
   const title =
     typeof parsed.title === "string"
-      ? parsed.title
-          .replace(/[\r\n]+/g, " ")
-          .trim()
-          .slice(0, 100)
+      ? shorten(parsed.title.replace(/[\r\n]+/g, " ").trim(), MAX_TITLE)
       : "";
   const summary =
     typeof parsed.summary === "string"
-      ? parsed.summary.trim().slice(0, 1800)
+      ? shorten(parsed.summary.trim(), MAX_SUMMARY)
       : "";
   if (!title || !summary) return { saved: false, reason: "empty-fields" };
   const { uid: actUid, at: nowIso } = createActivityIdentity();

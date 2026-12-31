@@ -1,4 +1,9 @@
-import { sourceFor, signalsFor, validationLimits } from "./query-source.js";
+import {
+  laterNotes,
+  sourceFor,
+  signalsFor,
+  validationLimits,
+} from "./query-source.js";
 import { createPathTracker, verifyTrackedPaths } from "./vault-filesystem.js";
 import { positiveLimit } from "./bounded-limit.js";
 import { Buffer } from "node:buffer";
@@ -6,6 +11,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_MAX_CONCEPT_BYTES } from "./concept-loader.js";
+import { DEFAULT_MAX_VAULT_CONCEPTS } from "./vault-limits.js";
 import { hasLoneSurrogate } from "./concept-mutation-model.js";
 import type {
   FilesystemConceptSignals,
@@ -36,9 +42,11 @@ import type { PathTracker, ValidationLimits } from "./vault-model.js";
 import {
   scanVaultForQuery,
   type ScannedQueryConcept,
+  type VaultQueryScanResult,
 } from "./vault-query-scan.js";
 
-export const MAX_FILESYSTEM_QUERY_BYTES = 4_096;
+/** Enough for a pasted page of text. */
+export const MAX_FILESYSTEM_QUERY_BYTES = 40_960;
 export const DEFAULT_MAX_SEARCH_RESULTS = 50;
 export const DEFAULT_MAX_SEARCH_EXCERPT_BYTES = 1_024;
 export const DEFAULT_MAX_SEARCH_TEXT_BYTES = 32_768;
@@ -61,6 +69,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 interface QueryLimits {
   readonly validation: ValidationLimits;
+  readonly offset: number;
   readonly maxResults: number;
   readonly maxExcerptBytes: number;
   readonly maxTotalTextBytes: number;
@@ -74,16 +83,27 @@ interface PendingHit {
   readonly title: string;
   readonly titleTruncated: boolean;
   readonly excerpt: string;
+  readonly excerptOffset?: number;
   readonly excerptTruncated: boolean;
+}
+
+/** How far to skip, in hits or in bytes. */
+function startAt(name: string, value: number | undefined): number {
+  if (value === undefined) return 0;
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new TypeError(`${name} must be a whole number from 0`);
+  return value;
 }
 
 function queryLimits(options: SearchVaultOptions): QueryLimits {
   return {
     validation: validationLimits(options),
+    offset: startAt("offset", options.offset),
     maxResults: positiveLimit(
       "maxResults",
       options.maxResults,
       DEFAULT_MAX_SEARCH_RESULTS,
+      DEFAULT_MAX_VAULT_CONCEPTS,
     ),
     maxExcerptBytes: positiveLimit(
       "maxExcerptBytes",
@@ -94,6 +114,7 @@ function queryLimits(options: SearchVaultOptions): QueryLimits {
       "maxTotalTextBytes",
       options.maxTotalTextBytes,
       DEFAULT_MAX_SEARCH_TEXT_BYTES,
+      DEFAULT_MAX_CONCEPT_BYTES,
     ),
   };
 }
@@ -167,14 +188,20 @@ function truncateUtf8Prefix(
   return { value: truncated, byteLength: end, truncated: true };
 }
 
+interface Excerpt {
+  readonly value: string;
+  readonly start: number;
+  readonly truncated: boolean;
+}
+
 function excerptAt(
   value: string,
   matchIndex: number,
   query: string,
   maximumBytes: number,
-): { readonly value: string; readonly truncated: boolean } {
+): Excerpt {
   if (Buffer.byteLength(value, "utf8") <= maximumBytes) {
-    return { value, truncated: false };
+    return { value, start: 0, truncated: false };
   }
   let windowStart = Math.max(0, matchIndex - maximumBytes);
   if (
@@ -205,6 +232,7 @@ function excerptAt(
   if (Buffer.byteLength(selected, "utf8") > maximumBytes) {
     return {
       value: truncateUtf8Prefix(selected, maximumBytes).value,
+      start: matchIndex,
       truncated: true,
     };
   }
@@ -230,7 +258,44 @@ function excerptAt(
     if (!changed) break;
   }
   selected = points.slice(start, end).join("");
-  return { value: selected, truncated: true };
+  return {
+    value: selected,
+    start: windowStart + points.slice(0, start).join("").length,
+    truncated: true,
+  };
+}
+
+/** Where a part of the text stands in the file, in bytes. The beginning needs no number. */
+function placeOf(
+  concept: ScannedQueryConcept,
+  start: number,
+): { readonly excerptOffset?: number } {
+  return start === 0
+    ? {}
+    : {
+        excerptOffset:
+          concept.sourceBytes.byteLength -
+          Buffer.byteLength(concept.bodyText.slice(start), "utf8"),
+      };
+}
+
+/** The beginning of the text or, when a word stands only further down, the first such place. Always the exact source. */
+function excerptWith(
+  concept: ScannedQueryConcept,
+  words: readonly string[],
+  maximumBytes: number,
+): Excerpt {
+  const { bodyText } = concept;
+  const beginning = truncateUtf8Prefix(bodyText, maximumBytes);
+  if (beginning.truncated) {
+    const shown = new Set(recallWords(beginning.value));
+    const missing = new Set(words.filter((word) => !shown.has(word)));
+    if (missing.size)
+      for (const match of bodyText.matchAll(/[\p{L}\p{N}]+/gu))
+        if (recallWords(match[0]).some((word) => missing.has(word)))
+          return excerptAt(bodyText, match.index, match[0], maximumBytes);
+  }
+  return { value: beginning.value, start: 0, truncated: beginning.truncated };
 }
 
 function matchesFilters(
@@ -346,6 +411,9 @@ function inspectFailure(
   };
 }
 
+const byPath = (left: PendingHit, right: PendingHit) =>
+  compareText(left.sourcePath, right.sourcePath);
+
 export async function searchVault(
   root: string | URL,
   request: SearchVaultRequest,
@@ -353,9 +421,11 @@ export async function searchVault(
 ): Promise<SearchVaultResult> {
   validateRoot(root);
   const limits = queryLimits(options);
+  const end = limits.offset + limits.maxResults;
   const filters = validateSearchRequest(request);
   throwIfAborted(options.signal);
-  const pending: PendingHit[] = [];
+  let pending: PendingHit[] = [];
+  const later = laterNotes();
   let matchedCount = 0;
 
   const scan = await scanVaultForQuery({
@@ -363,6 +433,7 @@ export async function searchVault(
     limits: limits.validation,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     visit(concept) {
+      later.add(concept);
       if (concept.excluded || !matchesFilters(concept, filters)) return;
       const titleIndex = concept.title.indexOf(request.query);
       const bodyIndex = concept.bodyText.indexOf(request.query);
@@ -370,7 +441,8 @@ export async function searchVault(
       matchedCount += 1;
       const last = pending.at(-1);
       if (
-        pending.length === limits.maxResults &&
+        !options.currentOnly &&
+        pending.length === end &&
         last !== undefined &&
         compareText(concept.sourcePath, last.sourcePath) >= 0
       ) {
@@ -395,14 +467,20 @@ export async function searchVault(
         title: title.value,
         titleTruncated: title.truncated,
         excerpt: excerpt.value,
+        ...(matchedField === "body" ? placeOf(concept, excerpt.start) : {}),
         excerptTruncated: excerpt.truncated,
       });
-      pending.sort((left, right) =>
-        compareText(left.sourcePath, right.sourcePath),
-      );
-      if (pending.length > limits.maxResults) pending.pop();
+      // Which notes are replaced is known only after the last one.
+      if (options.currentOnly || pending.length < end) return;
+      pending.sort(byPath);
+      if (pending.length > end) pending.pop();
     },
   });
+  if (options.currentOnly) {
+    pending = pending.filter((hit) => !later.of(hit.sourcePath).replacedBy);
+    matchedCount = pending.length;
+  }
+  pending = pending.sort(byPath).slice(limits.offset, end);
 
   if (!scan.safeToReturn) {
     return {
@@ -434,10 +512,14 @@ export async function searchVault(
       Object.freeze({
         source: candidate.source,
         ...candidate.signals,
+        ...later.of(candidate.sourcePath),
         title: title.value,
         titleTruncated,
         matchedField: candidate.matchedField,
         excerpt: excerpt.value,
+        ...(candidate.excerptOffset === undefined
+          ? {}
+          : { excerptOffset: candidate.excerptOffset }),
         excerptTruncated,
       }),
     );
@@ -450,7 +532,7 @@ export async function searchVault(
     matchedCount,
     rejectedConcepts: scan.rejectedConcepts,
     complete: scan.complete,
-    resultsTruncated: matchedCount > results.length,
+    resultsTruncated: matchedCount > limits.offset + results.length,
     outputTruncated,
     diagnostics: scan.diagnostics,
     diagnosticsTruncated: scan.diagnosticsTruncated,
@@ -529,10 +611,12 @@ export async function recallVault(
   });
   if (limits.maxResults > MAX_RECALL_RESULTS)
     throw new RangeError("recall maxResults must not exceed 50");
+  const end = limits.offset + limits.maxResults;
   if (options.include !== undefined && typeof options.include !== "function")
     throw new TypeError("recall include must be a function");
   throwIfAborted(options.signal);
-  const pending: { hit: FilesystemRecallHit; time: number }[] = [];
+  let pending: { hit: FilesystemRecallHit; time: number }[] = [];
+  const later = laterNotes(options.include);
   let matchedCount = 0;
   const compare = (
     left: (typeof pending)[number],
@@ -550,6 +634,7 @@ export async function recallVault(
     limits: limits.validation,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     visit(concept) {
+      later.add(concept);
       if (concept.excluded || !matchesFilters(concept, filters)) return;
       const source = sourceFor(concept),
         signals = signalsFor(concept);
@@ -570,11 +655,14 @@ export async function recallVault(
               ? "body"
               : "title-and-body";
       const title = truncateUtf8Prefix(concept.title, limits.maxExcerptBytes);
-      // Excerpts remain exact source prefixes; normalized text is never presented as evidence.
-      const excerpt = truncateUtf8Prefix(
-        matchedField === "title" ? concept.title : concept.bodyText,
-        limits.maxExcerptBytes,
-      );
+      // Excerpts remain exact source text; normalized text is never presented as evidence.
+      const inTitle = matchedField === "title";
+      const excerpt = inTitle
+        ? {
+            ...truncateUtf8Prefix(concept.title, limits.maxExcerptBytes),
+            start: 0,
+          }
+        : excerptWith(concept, terms, limits.maxExcerptBytes);
       pending.push({
         time: stamp.time,
         hit: {
@@ -584,15 +672,25 @@ export async function recallVault(
           titleTruncated: title.truncated,
           matchedField,
           excerpt: excerpt.value,
+          ...placeOf(concept, excerpt.start),
           excerptTruncated: excerpt.truncated,
           recordedAt: stamp.recordedAt,
           recordedAtField: stamp.recordedAtField,
         },
       });
+      if (options.currentOnly) return;
       pending.sort(compare);
-      if (pending.length > limits.maxResults) pending.pop();
+      if (pending.length > end) pending.pop();
     },
   });
+  if (options.currentOnly) {
+    pending = pending.filter(
+      ({ hit }) => !later.of(hit.source.path).replacedBy,
+    );
+    matchedCount = pending.length;
+    pending.sort(compare);
+  }
+  pending = pending.slice(limits.offset, end);
   let remaining = limits.maxTotalTextBytes;
   let outputTruncated = false;
   const results = scan.safeToReturn
@@ -606,6 +704,7 @@ export async function recallVault(
         outputTruncated ||= titleTruncated || excerptTruncated;
         return Object.freeze({
           ...hit,
+          ...later.of(hit.source.path),
           title: title.value,
           titleTruncated,
           excerpt: excerpt.value,
@@ -634,7 +733,8 @@ export async function recallVault(
     matchedCount: scan.safeToReturn ? matchedCount : 0,
     rejectedConcepts: scan.rejectedConcepts,
     complete: scan.complete && scan.safeToReturn && scan.rejectedConcepts === 0,
-    resultsTruncated: scan.safeToReturn && matchedCount > results.length,
+    resultsTruncated:
+      scan.safeToReturn && matchedCount > limits.offset + results.length,
     outputTruncated,
     diagnostics: scan.diagnostics,
     diagnosticsTruncated: scan.diagnosticsTruncated,
@@ -658,10 +758,12 @@ export async function suggestVault(
   });
   if (limits.maxResults > MAX_RECALL_RESULTS)
     throw new RangeError("suggestion maxResults must not exceed 50");
+  const end = limits.offset + limits.maxResults;
   if (options.include !== undefined && typeof options.include !== "function")
     throw new TypeError("suggestion include must be a function");
   throwIfAborted(options.signal);
-  const pending: { hit: FilesystemSuggestionHit; time: number }[] = [];
+  let pending: { hit: FilesystemSuggestionHit; time: number }[] = [];
+  const later = laterNotes(options.include);
   let matchedCount = 0;
   const compare = (
     left: (typeof pending)[number],
@@ -676,6 +778,7 @@ export async function suggestVault(
     limits: limits.validation,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     visit(concept) {
+      later.add(concept);
       if (concept.excluded || !matchesFilters(concept, filters)) return;
       const source = sourceFor(concept),
         signals = signalsFor(concept);
@@ -699,10 +802,17 @@ export async function suggestVault(
             ? "body"
             : "title-and-body";
       const title = truncateUtf8Prefix(concept.title, limits.maxExcerptBytes);
-      const excerpt = truncateUtf8Prefix(
-        matchedField === "title" ? concept.title : concept.bodyText,
-        limits.maxExcerptBytes,
-      );
+      const inTitle = matchedField === "title";
+      const excerpt = inTitle
+        ? {
+            ...truncateUtf8Prefix(concept.title, limits.maxExcerptBytes),
+            start: 0,
+          }
+        : excerptWith(
+            concept,
+            matchedTerms.filter((term) => bodyWords.has(term)),
+            limits.maxExcerptBytes,
+          );
       pending.push({
         time: stamp.time,
         hit: {
@@ -712,6 +822,7 @@ export async function suggestVault(
           titleTruncated: title.truncated,
           matchedField,
           excerpt: excerpt.value,
+          ...placeOf(concept, excerpt.start),
           excerptTruncated: excerpt.truncated,
           recordedAt: stamp.recordedAt,
           recordedAtField: stamp.recordedAtField,
@@ -724,9 +835,10 @@ export async function suggestVault(
         },
       });
       pending.sort(compare);
-      if (pending.length > limits.maxResults) pending.pop();
+      if (pending.length > end) pending.pop();
     },
   });
+  pending = pending.slice(limits.offset, end);
   let remaining = limits.maxTotalTextBytes;
   let outputTruncated = false;
   const results = scan.safeToReturn
@@ -753,6 +865,7 @@ export async function suggestVault(
           titleTruncated || excerptTruncated || matchedTermsTruncated;
         return Object.freeze({
           ...hit,
+          ...later.of(hit.source.path),
           title: title.value,
           titleTruncated,
           excerpt: excerpt.value,
@@ -773,7 +886,8 @@ export async function suggestVault(
     matchedCount: scan.safeToReturn ? matchedCount : 0,
     rejectedConcepts: scan.rejectedConcepts,
     complete: scan.complete && scan.safeToReturn && scan.rejectedConcepts === 0,
-    resultsTruncated: scan.safeToReturn && matchedCount > results.length,
+    resultsTruncated:
+      scan.safeToReturn && matchedCount > limits.offset + results.length,
     outputTruncated,
     diagnostics: scan.diagnostics,
     diagnosticsTruncated: scan.diagnosticsTruncated,
@@ -802,6 +916,7 @@ export async function inspectConceptTracked(
     options.maxContentBytes,
     DEFAULT_MAX_INSPECT_CONTENT_BYTES,
   );
+  startAt("contentOffset", options.contentOffset);
   throwIfAborted(options.signal);
   const selected = selectorValue(selector);
   if (selected === undefined) {
@@ -816,12 +931,14 @@ export async function inspectConceptTracked(
   }
 
   const matches: ScannedQueryConcept[] = [];
+  const later = laterNotes();
   const scan = await scanVaultForQuery({
     rootPath: root,
     ...(tracker ? { tracker } : {}),
     limits,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     visit(concept) {
+      later.add(concept);
       if (
         (selected.kind === "path" && concept.sourcePath === selected.value) ||
         (selected.kind === "uid" && concept.uid === selected.value)
@@ -879,27 +996,86 @@ export async function inspectConceptTracked(
     );
   }
 
-  const sourcePrefix = truncateUtf8Prefix(
-    decoder.decode(concept.sourceBytes),
+  return inspected(
+    concept,
+    scan,
+    later,
+    maxContentBytes,
+    options.contentOffset,
+  );
+}
+
+/**
+ * The same answer for several notes, by their paths, from a single look at all notes. A damaged note stands there
+ * without an answer. The whole result is missing when not all notes could be looked at.
+ */
+export async function inspectConcepts(
+  root: string | URL,
+  paths: ReadonlySet<string>,
+  options: InspectConceptOptions = {},
+): Promise<Map<string, InspectConceptSuccess | undefined> | undefined> {
+  validateRoot(root);
+  const maxContentBytes = positiveLimit(
+    "maxContentBytes",
+    options.maxContentBytes,
+    DEFAULT_MAX_INSPECT_CONTENT_BYTES,
+  );
+  const matches: ScannedQueryConcept[] = [];
+  const later = laterNotes();
+  const scan = await scanVaultForQuery({
+    rootPath: root,
+    limits: validationLimits(options),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    visit(concept) {
+      later.add(concept);
+      if (paths.has(concept.sourcePath)) matches.push(concept);
+    },
+  });
+  if (!scan.complete || !scan.safeToReturn) return;
+  const found = new Map<string, InspectConceptSuccess | undefined>();
+  for (const path of scan.invalidPaths)
+    if (paths.has(path)) found.set(path, undefined);
+  for (const concept of matches)
+    found.set(
+      concept.sourcePath,
+      inspected(concept, scan, later, maxContentBytes),
+    );
+  return found;
+}
+
+function inspected(
+  concept: ScannedQueryConcept,
+  scan: VaultQueryScanResult,
+  later: ReturnType<typeof laterNotes>,
+  maxContentBytes: number,
+  wanted?: number,
+): InspectConceptSuccess {
+  const { sourceBytes } = concept;
+  let contentOffset = Math.min(wanted ?? 0, sourceBytes.byteLength);
+  while (((sourceBytes[contentOffset] ?? 0) & 0xc0) === 0x80) contentOffset--;
+  const part = truncateUtf8Prefix(
+    decoder.decode(sourceBytes.subarray(contentOffset)),
     maxContentBytes,
   );
-  const success: InspectConceptSuccess = {
+  return {
     ok: true,
     mode: "filesystem",
     root: scan.root,
     source: sourceFor(concept),
     ...signalsFor(concept),
-    sourceText: sourcePrefix.value,
-    sourceByteLength: concept.sourceBytes.byteLength,
-    returnedByteLength: sourcePrefix.byteLength,
-    sourceTruncated: sourcePrefix.truncated,
+    ...later.of(concept.sourcePath),
+    sourceText: part.value,
+    sourceByteLength: sourceBytes.byteLength,
+    returnedByteLength: part.byteLength,
+    ...(wanted === undefined ? {} : { contentOffset }),
+    ...(part.truncated ? { nextOffset: contentOffset + part.byteLength } : {}),
+    sourceTruncated: part.truncated,
     handling: concept.excluded ? "excluded" : "ordinary",
     rejectedConcepts: scan.rejectedConcepts,
     complete: true,
     diagnostics: scan.diagnostics,
     diagnosticsTruncated: false,
   };
-  return success;
 }
 
 export type {

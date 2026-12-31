@@ -22,6 +22,15 @@ A detection failure takes precedence over otherwise returnable candidate diagnos
 
 The BK-008/BK-009 primitives remain available as explicitly low-level policy-neutral APIs for trusted composition and tests. Any CLI or Pi write surface may call only the named policy-bearing core operations; ADR-0008 exposes no release 0.1 CLI write surface. The existing canonical-export-only low-level `secretPolicy: "allow-unchecked"` contract from ADR-0006 is unchanged and is not exposed by release 0.1 CLI or Pi.
 
+### Amendment of 29 December 2026: more kinds of key, fewer false alarms
+
+The first detector refused ordinary notes such as `max_tokens: 4096` or "Refresh token: rotated on every use." and did not know the keys of npm, GitLab, Hugging Face, PyPI and SendGrid. There is still one detector for every write, export, index and reminder, and still no bypass. Two things changed:
+
+- It knows more: the five kinds above, signed web tokens, signed addresses, webhook addresses, names of two words (`API key: …`), a password in a sentence ("The password is …") and in a command (`--token …`, `curl -u …`), and a long random string in one sentence with a word such as key, token or password, or below a title that has one.
+- In a text, a value after a name such as password, key or token counts as a secret unless it is plainly something else: a placeholder, a limit of a language model, a type or a state, a version, an amount, a reference to a variable, call, file or address, or the beginning of a description. A single unknown word (`password: pineapple`, `password: now pineapple`) is still refused, and so is a key that stands after a description. After an equals sign and in quotation marks a password never counts as a description. A structured field with such a name accepts only placeholders and limits, as before.
+
+A random string without such a word is not recognised, because identifiers look the same. Beside such a word an identifier passes when it says itself what it is (`msg_…`, `run_…`), and so do pictures, hashes and parts of an address. "Output tokens", "cache key" and "password reset" do not count as such words. The [lists of notes](../../../packages/core/test/fixtures/secret-notes.mjs) with and without a key are part of the detector contract: every one with a key is refused, and none of the ordinary ones is.
+
 ## Consequences
 
 ### Positive

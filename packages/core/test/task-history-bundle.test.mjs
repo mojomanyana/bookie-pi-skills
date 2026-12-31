@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   openTaskHistory,
   exportTaskBundle,
@@ -13,6 +14,7 @@ import {
   importHistoryArchive,
   readImportedHistoryArchive,
   captureTaskFiles,
+  assertTaskFileSet,
   publishTaskFiles,
 } from "../dist/index.js";
 
@@ -171,4 +173,155 @@ test("project export captures every local root and dependencies while a task bun
     await readImportedHistoryArchive(dst.store, all.archiveId),
     all,
   );
+});
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+/** A note as Bookie saves it. */
+function note(number, text) {
+  const sourceText = [
+    "---",
+    JSON.stringify({
+      type: "Activity",
+      title: `Note ${number}`,
+      bookie: {
+        profile: "1.0",
+        uid: "ACT-0" + String(number).padStart(25, "0"),
+        project: "/projects/workspace/project.md",
+        sensitivity: "internal",
+      },
+    }),
+    "---",
+    "",
+    text,
+    "",
+  ].join("\n");
+  return {
+    path: `/projects/workspace/activities/note-${number.toString(16).padStart(32, "0")}.md`,
+    sourceHash: "sha256:" + sha256(sourceText),
+    sourceText,
+    tasks: [],
+  };
+}
+
+test("years of work fit one archive: many tasks, events, file versions and long notes", async (t) => {
+  const from = await workspace(t, "PRJ-00000000000000000000000001");
+  const to = await workspace(t, "PRJ-00000000000000000000000002");
+  const main = await from.store.selectNew("Years of work");
+  await writeFile(join(from.root, "notes.txt"), "The first version\n");
+  await from.store.capture(
+    main,
+    await captureTaskFiles(from.root, ["notes.txt"], noChange),
+  );
+  await publishTaskFiles(from.store);
+  // The rest is written directly: one step of the store for each would take minutes.
+  const db = new DatabaseSync(join(from.root, "task-history-v1.sqlite"));
+  db.exec("BEGIN");
+  const task = db.prepare("INSERT INTO tasks(id,title) VALUES(?,?)");
+  for (let n = 0; n < 300; n++) task.run(randomUUID(), `Task ${n}`);
+  const event = db.prepare(
+    "INSERT INTO observations(id,task,instant,payload) VALUES(?,?,?,?)",
+  );
+  for (let n = 0; n < 12_000; n++) {
+    const work = {
+      version: 1,
+      owner: "scout",
+      operationId: `study-${n}`,
+      kind: "research",
+      state: "recorded",
+      label: `Finding ${n}`,
+    };
+    event.run(
+      sha256(
+        JSON.stringify([
+          main.taskId,
+          work.owner,
+          work.operationId,
+          work.kind,
+          work.state,
+        ]),
+      ),
+      main.taskId,
+      new Date(1_750_000_000_000 + n * 1_000).toISOString(),
+      JSON.stringify(work),
+    );
+  }
+  const saved = db.prepare("SELECT * FROM checkpoints").get();
+  const version = db.prepare(
+    "INSERT INTO checkpoints(id,task,instant,manifest,boundary,object) VALUES(?,?,?,?,?,?)",
+  );
+  for (let n = 0; n < 1_500; n++)
+    version.run(
+      randomUUID(),
+      main.taskId,
+      saved.instant,
+      saved.manifest,
+      saved.boundary,
+      saved.object,
+    );
+  const records = Array.from({ length: 1_200 }, (_, n) =>
+    note(
+      n,
+      n < 36
+        ? `The gate at berth ${n} is shut. `.repeat(30_000)
+        : `Berth ${n}.`,
+    ),
+  ).sort((a, b) => (a.path < b.path ? -1 : 1));
+  const link = db.prepare(
+    "INSERT INTO note_links(task,path,digest) VALUES(?,?,?)",
+  );
+  for (const { path, sourceHash } of records)
+    link.run(main.taskId, path, sourceHash);
+  db.exec("COMMIT");
+  db.close();
+
+  const archive = await exportHistoryArchive(
+    from.store,
+    main,
+    "project",
+    async (links) => {
+      assert.equal(links.length, 1_200);
+      return { records, limited: false };
+    },
+  );
+  assert.equal(archive.bundles.length, 301);
+  const years = archive.bundles.find((b) => b.taskId === main.taskId);
+  assert.equal(years.observations.length, 12_000);
+  assert.equal(years.checkpoints.length, 1_501);
+  const receipt = await importHistoryArchive(
+    to.store,
+    JSON.parse(JSON.stringify(archive)),
+  );
+  assert.equal(receipt.duplicate, false);
+  const again = await readImportedHistoryArchive(to.store, archive.archiveId);
+  assert.equal(again.memory.records.length, 1_200);
+  assert.ok(Buffer.byteLength(JSON.stringify(again)) > 32 * 1024 * 1024);
+  assert.deepEqual(again, archive);
+});
+
+test("the files of a task may be large together", async (t) => {
+  const { root, store } = await workspace(t, "PRJ-00000000000000000000000001");
+  const task = await store.selectNew("Large sources");
+  const names = Array.from({ length: 20 }, (_, n) => `part-${n}.txt`).sort();
+  for (const name of names)
+    await writeFile(join(root, name), `${name} `.repeat(100_000).slice(0, 1e6));
+  await store.capture(task, await captureTaskFiles(root, names, noChange));
+  await publishTaskFiles(store);
+  const bundle = await exportTaskBundle(store, task);
+  assert.deepEqual(
+    bundle.checkpoints[0].manifest.entries.map(({ path, size }) => [
+      path,
+      size,
+    ]),
+    names.map((name) => [name, 1e6]),
+  );
+  assert.equal(bundle.blobs.length, 20);
+});
+
+test("a list of too many files is refused with its length", () => {
+  assert.throws(
+    () => assertTaskFileSet(Array.from({ length: 40 }, (_, n) => `${n}.txt`)),
+    /This list has 40 files.*at most 32.*auto-files/u,
+  );
+  assert.throws(() => assertTaskFileSet(["../outside.txt"]), /relative/u);
+  assert.doesNotThrow(() => assertTaskFileSet(["src/a.ts"]));
 });

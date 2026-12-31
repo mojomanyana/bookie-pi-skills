@@ -341,7 +341,7 @@ test("suggestions reject invalid input, keep 1–50 limits and honor cancellatio
   assert.equal(all.results.length, 50);
   assert.equal(all.matchedCount, 55);
   assert.equal(all.resultsTruncated, true);
-  for (const query of ["", "!!!", "x".repeat(4097)])
+  for (const query of ["", "!!!", "x".repeat(40_961)])
     await assert.rejects(suggestVault(root, { query }), TypeError);
   for (const maxResults of [0, -1, 1.5, 51])
     await assert.rejects(
@@ -379,4 +379,70 @@ test("only a complete empty term scan can revalidate its source without returnin
   );
   await recallVault(root, { mode: "terms", query: "anothermissingword" }, opts);
   assert.equal(checks.length, 1);
+});
+
+test("lookups and exact reads name the later note that replaces a note; the text of a note never does", async (t) => {
+  const { root, put } = await fixture(t);
+  const write = async (number, body, replaces) => {
+    const path = await put(
+      number,
+      "Retry limit",
+      body,
+      `2026-11-0${number - 30}T09:00:00Z`,
+    );
+    if (!replaces) return path;
+    const file = join(root, path.slice(1));
+    const lines = (await readFile(file, "utf8")).split("\n");
+    const value = JSON.parse(lines[1]);
+    value.bookie.replaces = replaces;
+    lines[1] = JSON.stringify(value);
+    await writeFile(file, lines.join("\n"));
+    return path;
+  };
+  const old = await write(31, "The limit is three.");
+  const later = await write(32, "The limit is five.", [old]);
+  const other = await write(33, `The limit of uploads. Replaces ${later}`);
+  const expected = { [old]: later, [later]: undefined, [other]: undefined };
+  const replacedBy = (result) =>
+    Object.fromEntries(
+      result.results.map((hit) => [hit.source.path, hit.replacedBy]),
+    );
+  const terms = { mode: "terms", query: "limit" };
+  assert.deepEqual(replacedBy(await recallVault(root, terms)), expected);
+  const suggested = await suggestVault(root, { query: "retry limit" });
+  assert.deepEqual(replacedBy(suggested), expected);
+  assert.equal((await inspectConcept(root, { path: old })).replacedBy, later);
+  assert.ok(!("replacedBy" in (await inspectConcept(root, { path: later }))));
+  // A later note the caller may not see is neither returned nor named.
+  const include = ({ source }) => source.path !== later;
+  assert.deepEqual(replacedBy(await recallVault(root, terms, { include })), {
+    [old]: undefined,
+    [other]: undefined,
+  });
+  // currentOnly: a replaced note takes no place and is not counted. The ones behind it move up.
+  const newest = await write(34, "The limit is six.", [later]);
+  const options = { currentOnly: true, maxResults: 2 };
+  const paths = (result) => result.results.map((hit) => hit.source.path);
+  const current = await recallVault(root, terms, options);
+  assert.deepEqual(paths(current), [newest, other]);
+  assert.equal(current.matchedCount, 2);
+  assert.equal(current.resultsTruncated, false);
+  const recent = { mode: "recent", filters: { type: "Activity" } };
+  assert.deepEqual(paths(await recallVault(root, recent, options)), [
+    newest,
+    other,
+  ]);
+  const found = await searchVault(root, { query: "The limit" }, options);
+  assert.deepEqual(paths(found), [other, newest]);
+  assert.equal(found.matchedCount, 2);
+  assert.equal(found.resultsTruncated, false);
+  assert.equal(
+    (await searchVault(root, { query: "The limit" })).matchedCount,
+    4,
+  );
+  // A replacement the caller may not see hides nothing.
+  assert.deepEqual(
+    paths(await recallVault(root, terms, { currentOnly: true, include })),
+    [newest, other, old],
+  );
 });

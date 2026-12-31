@@ -107,7 +107,7 @@ function policyRoot(root: string | URL): string | undefined {
 function snapshotPolicyRequest<T>(
   request: T,
   limits: MutationLimits,
-): T | undefined {
+): T | "too large" | undefined {
   try {
     const snapshot = cloneYamlInput(
       request,
@@ -117,6 +117,7 @@ function snapshotPolicyRequest<T>(
       },
       limits.maxConceptBytes + 8_192,
     );
+    if (!snapshot.ok && snapshot.reason === "bounds") return "too large";
     return snapshot.ok && isObject(snapshot.value)
       ? (snapshot.value as T)
       : undefined;
@@ -799,6 +800,10 @@ async function createConceptInternal(
   const effectiveRequest = enforceWritePolicy
     ? snapshotPolicyRequest(request, limits)
     : request;
+  if (effectiveRequest === "too large")
+    return failure("create", [
+      mutationDiagnostic("MUTATION-BOUNDS", "<redacted>"),
+    ]);
   if (
     enforceWritePolicy &&
     (rootValue === undefined ||
@@ -897,6 +902,10 @@ async function amendConceptInternal(
   const effectiveRequest = enforceWritePolicy
     ? snapshotPolicyRequest(request, limits)
     : request;
+  if (effectiveRequest === "too large")
+    return failure("amend", [
+      mutationDiagnostic("MUTATION-BOUNDS", "<redacted>"),
+    ]);
   if (
     enforceWritePolicy &&
     (rootValue === undefined ||

@@ -95,6 +95,10 @@ export interface FilesystemQueryOptions {
 }
 
 export interface SearchVaultOptions extends FilesystemQueryOptions {
+  /** Leave out notes that a later one replaces, before counting and top-K selection. */
+  readonly currentOnly?: boolean;
+  /** Leave out this many hits of the same order: the ones that earlier pages showed. */
+  readonly offset?: number;
   readonly maxResults?: number;
   readonly maxExcerptBytes?: number;
   readonly maxTotalTextBytes?: number;
@@ -102,6 +106,8 @@ export interface SearchVaultOptions extends FilesystemQueryOptions {
 
 export interface InspectConceptOptions extends FilesystemQueryOptions {
   readonly maxContentBytes?: number;
+  /** Begin at this byte of the source. A number inside a character goes back to its beginning. */
+  readonly contentOffset?: number;
 }
 
 export interface FilesystemConceptSource {
@@ -126,6 +132,8 @@ export interface FilesystemConceptSignals {
   };
   readonly verification: "present" | "absent";
   readonly staleAfter: string | null;
+  /** The later note that replaces this one. Reported by recallVault, suggestVault and inspectConcept only. */
+  readonly replacedBy?: string;
   readonly untrusted: true;
 }
 
@@ -135,6 +143,8 @@ export interface FilesystemSearchHit extends FilesystemConceptSignals {
   readonly titleTruncated: boolean;
   readonly matchedField: "title" | "body";
   readonly excerpt: string;
+  /** Where the excerpt stands in the source, in bytes. Absent when it is the beginning of the text, or the title. */
+  readonly excerptOffset?: number;
   readonly excerptTruncated: boolean;
 }
 
@@ -159,6 +169,11 @@ export interface InspectConceptSuccess extends FilesystemConceptSignals {
   readonly sourceText: string;
   readonly sourceByteLength: number;
   readonly returnedByteLength: number;
+  /** Where sourceText begins, in bytes. Present when a part was asked for. */
+  readonly contentOffset?: number;
+  /** Where the next part begins. Absent when sourceText reaches the end. */
+  readonly nextOffset?: number;
+  /** The source goes on behind sourceText. */
   readonly sourceTruncated: boolean;
   readonly handling: "ordinary" | "excluded";
   readonly rejectedConcepts: number;

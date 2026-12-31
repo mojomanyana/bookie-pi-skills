@@ -170,6 +170,8 @@ async function readBounded(path: string, max: number) {
     await fd.close();
   }
 }
+const fileId = (st: BigIntStats) =>
+  [st.dev, st.ino, st.nlink, st.size, st.mtimeNs, st.ctimeNs].join(":");
 type Binding = Awaited<ReturnType<typeof readBinding>>;
 // A mapping resolves only while it and the ledger's sealed binding are the same file.
 async function readBinding(store: string, key: string) {
@@ -198,6 +200,7 @@ async function readBinding(store: string, key: string) {
     ledger: record[1],
     baseId,
     rootId,
+    file: fileId(st),
     mapping: { dev: st.dev, ino: st.ino },
     id: [baseId, rootId, String(seal.dev), String(seal.ino)].join("/"),
   };
@@ -445,14 +448,15 @@ export async function openManagedVault(
     mapping = join(store, key + ".json");
   async function checkStore() {
     await assertCurrent();
-    if (
-      (await realpath(workspace)) !== cwd ||
-      (await directory(cwd)) !== cwdId ||
-      (await realpath(agentDirectory)) !== agent ||
-      (await directory(agent, "parent")) !== agentId ||
-      (await directory(store, "private")) !== storeId
-    )
-      throw denied();
+    const now = await Promise.all([
+      realpath(workspace),
+      directory(cwd),
+      realpath(agentDirectory),
+      directory(agent, "parent"),
+      directory(store, "private"),
+    ]);
+    const known = [cwd, cwdId, agent, agentId, storeId];
+    if (now.some((value, index) => value !== known[index])) throw denied();
   }
   const selection = () => readBinding(store, key);
   let exists = true;
@@ -492,8 +496,25 @@ export async function openManagedVault(
     }
   }
   const selected = await selection();
+  // Both names of the sealed file and both folders it names are looked at every time.
+  // Its text is read again only when one of them is not the one that was read.
+  async function unchanged() {
+    const [link, seal, baseId, rootId] = await Promise.all([
+      lstat(mapping, { bigint: true }),
+      lstat(join(selected.base, "binding"), { bigint: true }),
+      directory(selected.base, "private"),
+      directory(selected.root, "private"),
+    ]);
+    return (
+      fileId(link) === selected.file &&
+      fileId(seal) === selected.file &&
+      baseId === selected.baseId &&
+      rootId === selected.rootId
+    );
+  }
   async function check() {
-    await checkStore();
+    const [same] = await Promise.all([unchanged(), checkStore()]);
+    if (same) return;
     const now = await selection();
     if (now.id !== selected.id || now.root !== selected.root) throw denied();
   }

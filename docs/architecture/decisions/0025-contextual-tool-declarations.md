@@ -18,7 +18,7 @@ Pi does not activate `tool_search` or `codemode` by default, so a deferred tool 
    - a non-error `bookie_search` or `bookie_read` result, which declares `bookie_reference_read` and `bookie_task_history`;
    - a tool result produced by one of them, including a nested call another tool made (a specialist's proposal through Daddy's proxy declares `bookie_propose_memory` for the coordinator);
    - on session start and before each prompt, the same rules applied to the current branch, including recorded `nestedCalls`, so a resumed session declares what it already needed.
-   Pi 1.6 declares a newly activated tool in a system message appended before the next request; the first request's declarations are not rewritten, so the cached prefix stays valid.
+   Pi 1.6 declares a newly activated tool in a system message appended before the next request; the first request's declarations are not rewritten, so the cached prefix stays valid. This also needs Bookie's filter for its own results to run on `context_with_system`: when a `context` hook returns a changed list, Pi moves all later declarations to the front of the request.
 3. Tool descriptions keep only behavior the schema cannot express. Field limits live in `maxLength`/`anyOf`; runtime validation remains authoritative and its fixed error text names the limits after a rejection.
 
 ## Consequences

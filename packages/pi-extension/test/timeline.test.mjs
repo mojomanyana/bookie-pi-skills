@@ -168,7 +168,9 @@ test("an expired timeline retires only its own body and forces aggregate revalid
       "body",
       async () => true,
     );
-    const sent = JSON.stringify(await handlers.get("context")({ messages }));
+    const sent = JSON.stringify(
+      await handlers.get("context_with_system")({ messages }),
+    );
     assert.doesNotMatch(sent, /OBSERVED old|HIDDEN/u);
     assert.equal(sent.includes("OBSERVED fresh"), failure === "changed");
     assert.equal(replayed, failure === "revoked" ? 0 : 1);
