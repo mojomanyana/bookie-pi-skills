@@ -294,6 +294,8 @@ export const ordinaryNotes = Object.freeze([
   "The script comes from https://cdn.example.com/a.js?v=3&sig=1, a wrong signature gives 403.",
   // Code
   "client = OpenAI(api_key=key)",
+  "client = OpenAI(api_key=self.apiKeyV2)",
+  "r = login(token=accessTokenV2)",
   "client = Anthropic(api_key=settings.anthropic_key)",
   "client = OpenAI(api_key=settings.openAiApiKey)",
   "bot = Bot(token=token)",

@@ -488,8 +488,7 @@ function isArgument(text: string, { at, sign }: NamedValue, clause: string) {
   return (
     sign === "=" &&
     /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:[,)]|$)/.test(clause) &&
-    !looksLikeKey(word) &&
-    (isCredentialKey(word) || !isJumbled(word)) &&
+    (isCredentialKey(word) || (!looksLikeKey(word) && !isJumbled(word))) &&
     /[\w\])]\((?:(?:[^()]|\([^()]*\))*[,\s])?$/.test(
       text.slice(Math.max(0, at - nearness), at),
     )
