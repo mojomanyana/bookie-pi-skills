@@ -536,6 +536,15 @@ test("a full list of references makes room: the oldest ones go, but none that a 
     ...registrations.slice(258).map((row) => row.id),
     result.registrationId,
   ]);
+  // A note with a typing error in its header names its references all the same.
+  const valid = await readFile(task, "utf8");
+  await writeFile(task, valid.replace('"status":"', '"status":"x'));
+  assert.equal((await register(await fill())).outcome, "registered");
+  assert.deepEqual(
+    (await core.readRecallState(root)).state.registrations.map((row) => row.id),
+    ids,
+  );
+  await writeFile(task, valid);
   // Notes name every one of them: nothing is lost, and the new one is refused.
   await writeFile(
     task,
@@ -1102,6 +1111,46 @@ test("bounded canonical selection export returns exact full records and preserve
   assert.match(result.artifact.jsonl, /custom_export/);
   assert.doesNotMatch(result.artifact.jsonl, /New current body only/);
   assert.equal("sourceManifest" in result.artifact, false);
+});
+
+test("an older note that seems to hold a key is withheld alone, also from a commit", async (t) => {
+  const other = "/projects/fixture/research/Δ-findings.md";
+  const f = await exportFixture(t, async (root) => {
+    const path = join(root, other);
+    await writeFile(
+      path,
+      (await readFile(path, "utf8")) + "\nDB_PASSWORD=pineapple\n",
+    );
+  });
+  const read = (path, source) =>
+    core.prepareContext(
+      f.root,
+      {
+        ...request(f.project),
+        selectors: [{ path }],
+        ...(source ? { source } : {}),
+      },
+      { binding },
+    );
+  const committed = { mode: "committed", commit: f.commit };
+  const exported = (path) =>
+    core.prepareCanonicalExport(f.root, exportRequest(f, [{ path }]), {
+      binding,
+    });
+  for (const result of [
+    await read(taskPath),
+    await read(taskPath, committed),
+    await exported(taskPath),
+  ])
+    assert.equal(result.ok, true, JSON.stringify(result));
+  for (const result of [
+    await read(other),
+    await read(other, committed),
+    await exported(other),
+  ]) {
+    assert.deepEqual([result.ok, result.reason], [false, "policy"]);
+    assert.doesNotMatch(JSON.stringify(result), /pineapple/);
+  }
 });
 
 test("bounded canonical selection export refuses partial, wrong and duplicate selections", async (t) => {

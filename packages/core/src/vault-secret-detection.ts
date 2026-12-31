@@ -210,13 +210,15 @@ function isTokenSetting(
   return tokenSettingName.test(name) && tokenSettingValue.test(value);
 }
 
+// The public address of a contract or an account. The key that belongs to one has 64 digits.
+const publicAddress = "0x[\\da-f]{40}(?![\\da-z])";
 // Names that mix letters and digits and are no keys: sha256, OAuth2, base64url, 1Password, 30days.
 const technicalWord = new RegExp(
   `^(?:1password|(?:hmac)?(?:aes|md|rsa|sha)\\d+\\w{0,8}|(?:es|hs|ps|rs)\\d{3,4}|x(?:509|25519)|${oneOf(
     "argon auth base bcrypt blake ed float http int ipv node oauth pbkdf postgres python secp tls uint utf web windows",
   )}\\d+\\w{0,9}|\\d+${oneOf(
     "[kmgt]i?b? bits? bytes? chars? characters? days? hours? min(?:ute)?s? ms s(?:ec(?:ond)?s?)? st nd rd th",
-  )})$`,
+  )}|${publicAddress})$`,
   "i",
 );
 
@@ -243,9 +245,25 @@ function looksLikeKey(text: string, alone = false): boolean {
   });
 }
 
+/**
+ * Small letters, capital letters and digits change too often for the name of a file or a function: "3W+kcThdpgk20O", but
+ * not "AwsSigV4Signer".
+ */
+function isJumbled(text: string): boolean {
+  const changes =
+    text.match(
+      /(?<=[a-z])[A-Z]|(?<=[A-Za-z])\d|(?<=\d)[A-Za-z]|(?<=[A-Z])[A-Z](?=[a-z])/g,
+    )?.length ?? 0;
+  return (
+    changes >= 3 && changes * 4 >= text.replaceAll(/[^A-Za-z\d]/g, "").length
+  );
+}
+
 /** Where a password or a key is read from, not the value itself: a variable, a call, a file, an address. */
 function isReference(value: string, clause: string): boolean {
   const word = value.trim().replace(/[.:!?]+$/, "");
+  // A password may look like a path or a call, too: "/3W+kcThdpgk20O/", "j4f7(4fp1a))dise".
+  const isPlace = !isJumbled(/^\S*/.exec(clause.trim())?.[0] ?? "");
   return (
     value === "?" ||
     // A name such as SUMMER_2024 may be the password itself.
@@ -253,17 +271,18 @@ function isReference(value: string, clause: string): boolean {
       word,
     ) ||
     (/^(?:\$\w+|[A-Z][A-Z0-9_]+)$/.test(word) && isCredentialKey(word)) ||
-    /^(?:[~.]{0,2}[\\/][\w@.]|[A-Za-z]:[\\/]|\.env\b|[a-z][a-z0-9+.-]*:\/\/[^\s@]+$)/.test(
-      word,
-    ) ||
-    /^[\w.-]*\.(?:cfg|conf|env|ini|js|json|key|md|npmrc|pem|py|toml|ts|txt|ya?ml)$/.test(
+    (isPlace &&
+      /^(?:[~.]{0,2}[\\/][\w@.]|[A-Za-z]:[\\/]|\.env\b)/.test(word)) ||
+    /^[a-z][a-z0-9+.-]*:\/\/[^\s@]+$/.test(word) ||
+    /^[\w./\\:~-]*\.(?:cfg|conf|env|ini|js|json|key|md|npmrc|pem|py|toml|ts|txt|ya?ml)$/.test(
       word,
     ) ||
     // "$(gh auth token)", "{token}", "[file](path)", "await getToken()", "{ type: 'string' }", "'?token=' + token",
     // "environ['TOKEN']", "Promise<string>", "Option<String>"
-    /^(?:\$\([a-z]|\{[\w$.]+\}|\[[^\]\r\n]+\]\(|(?:(?:async|await|new)\s+)?[A-Za-z_$][\w$.?:]*\([^\r\n]*\)|async\s*\(|\{\s*["']?(?:type|required)\b| ?\+ |[A-Za-z_$][\w$.]*\[["'\w]|(?:Array|AsyncIterable|Iterable|List|Map|Optional|Partial|Promise|ReadonlyArray|Record|Set)<|[A-Z][A-Za-z]{2,}<[A-Za-z][A-Za-z ,<>[\]|]*>)/.test(
-      clause,
-    ) ||
+    (isPlace &&
+      /^(?:\$\([a-z][\w./-]*[\s)]|\{[\w$.]+\}|\[[^\]\r\n]+\]\(|(?:(?:async|await|new)\s+)?[A-Za-z_$][\w$.?:]*\((?!\S*\)\w)[^\r\n]*\)|async\s*\(|\{\s*["']?(?:type|required)\b| ?\+ |[A-Za-z_$][\w$.]*\[["'\w][^\]\r\n]*\](?!\d)|(?:Array|AsyncIterable|Iterable|List|Map|Optional|Partial|Promise|ReadonlyArray|Record|Set)<|[A-Z][A-Za-z]{2,}<[A-Za-z][A-Za-z ,<>[\]|]*>)/.test(
+        clause,
+      )) ||
     (/^[A-Za-z_$][\w$]*(?:[?!]?\.[A-Za-z_$][\w$]*)+$/.test(word) &&
       word
         .split(/[?!]?\./)
@@ -325,6 +344,9 @@ const sentence =
 const wordsAboutTokens =
   /^(?:(?=\S*\p{L})\S+\s+(?!(?:for|on|in|at|from|to|is|was)\b)\S|[A-Z][A-Za-z]*\.(?:\s|$))/u;
 
+// "USDC token: 0xA0b8…"
+const addressOfToken = new RegExp(`^${publicAddress}`, "i");
+
 // "it is pineapple", "now pineapple", "changed to pineapple", "for the team: pineapple": the one word after it may be
 // the password itself.
 const statedWord = new RegExp(
@@ -382,6 +404,7 @@ function isDescription(
       amount.test(clause) ||
       describing.test(clause) ||
       wordsAboutTokens.test(clause) ||
+      addressOfToken.test(clause) ||
       (last === "tokens" && countOfTokens.test(clause))
     );
   }
@@ -413,7 +436,7 @@ const nameAndSign = new RegExp(
   `(${oneOf(`${passwordWords} pass credential secret token bearer key url string`)}[a-z0-9_.-]{0,80}(?![a-z0-9_.-]))` +
     // "password (staging): …", but not "tokens.map((n) => …".
     "(?:\\s*\\([^\\r\\n)]{1,200}\\)(?!\\s*=>))?[\"'`]?\\s*" +
-    "(?:\\*\\*|__)?\\s*(:=|=>|=(?!=)|:(?!:))(\\s*(?:\\*\\*|__)?\\s*)",
+    "(?:\\*\\*|__)?\\s*(:=|=>|=(?!=)|(?<=\\w)=(?==[^\\s=])|:(?!:))(\\s*(?:\\*\\*|__)?\\s*)",
   "gi",
 );
 const nameBefore = new RegExp(
@@ -450,17 +473,44 @@ function namedValues(text: string): NamedValue[] {
   return found;
 }
 
-// Everything that is judged about a value stands in the next characters of its line.
+/** "if (password==other)", but not "DB_PASSWORD==7k9!xQ2mLp", where the value itself begins with an equals sign. */
+function isComparison(value: string): boolean {
+  return (
+    /^=(?:\$\{|-?\d+$|[A-Za-z_$][\w$.]*(?:$|[([?:]|&&|\|\|))/.test(value) &&
+    !isJumbled(value)
+  );
+}
+
+/** "OpenAI(api_key=key)": in a call the bare word after the equals sign is the name of a variable. */
+function isArgument(text: string, { at, sign }: NamedValue, clause: string) {
+  return (
+    sign === "=" &&
+    /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:[,)]|$)/.test(clause) &&
+    !looksLikeKey(/^[\w.]*/.exec(clause)?.[0] ?? "") &&
+    /[\w\])]\((?:(?:[^()]|\([^()]*\))*[,\s])?$/.test(
+      text.slice(Math.max(0, at - nearness), at),
+    )
+  );
+}
+
+// Everything that is judged about a value stands in the next characters of its line, and what it belongs to in those before.
 const judgedLength = 300;
+const nearness = 200;
 const assignedValue =
   /"([^"\r\n]{1,300})"?|'([^'\r\n]{1,300})'?|`([^`\r\n]{1,300})`?|(\$\{[^}\r\n]{1,300}\}|\{\{[^}\r\n]{1,300}\}\}|\[[^\]\r\n]{1,300}\]|<[^>\r\n]{1,300}>|[^\s"'`,;}\])]{1,300})/y;
 
-function hasCredentialAssignment(text: string, partial: boolean): boolean {
+function hasCredentialAssignment(
+  text: string,
+  partial: boolean,
+  cut: boolean,
+): boolean {
   // At the end of a piece of a file the line may go on, so it is judged with the next piece.
   const lastBreak = partial
     ? Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"))
     : text.length;
   return namedValues(text).some((named) => {
+    // The piece before has judged it, with the words before it.
+    if (cut && named.at <= nearness) return false;
     if (named.start > lastBreak && text.length - named.start <= judgedLength)
       return false;
     assignedValue.lastIndex = named.start;
@@ -470,6 +520,7 @@ function hasCredentialAssignment(text: string, partial: boolean): boolean {
     const value = found[1] ?? found[2] ?? found[3] ?? found[4] ?? "";
     const from = quoted ? named.start + 1 : named.start;
     const [clause = ""] = text.slice(from, from + judgedLength).split(/[\r\n]/);
+    if (!quoted && isComparison(value)) return false;
     // "?token=abc" is an example, "&password=pineapple" is not.
     if (
       named.inAddress &&
@@ -485,7 +536,8 @@ function hasCredentialAssignment(text: string, partial: boolean): boolean {
       isTokenSetting(text, named, clause) ||
       // A name on the next line is judged by itself.
       (named.onNextLine && value.endsWith(":") && isCredentialKey(value)) ||
-      isDescription(named, value, quoted ? value : clause, quoted)
+      isDescription(named, value, quoted ? value : clause, quoted) ||
+      (!quoted && isArgument(text, named, clause))
     );
   });
 }
@@ -530,7 +582,7 @@ const passwordForSomebody = new RegExp(
 // may be an id as well, so it counts only beside a word such as key or token. In an address it is a part of a path. A
 // hash names its kind, a public SSH key begins with AAAA, and the ids of messages, runs and the like say so themselves.
 const longWord = new RegExp(
-  `(?<![\\w+/\\\\=.?&%@#-]|\\bh1:|;base64,)(?!sha\\d{3}-|AAAA|${idKind})[A-Za-z\\d][\\w+/=-]{19,}`,
+  `(?<![\\w+/\\\\=.?&%@#-]|\\bh1:|;base64,)(?!sha\\d{3}-|0x[\\dA-Fa-f]{40}(?![\\dA-Za-z])|AAAA|${idKind})[A-Za-z\\d][\\w+/=-]{19,}`,
   "g",
 );
 // "deploy key" and "apiKey", but not "monkey".
@@ -541,7 +593,6 @@ const aboutKeys = [
 // In these the same words mean something else.
 const notAboutKeys =
   /(?:cache|foreign|group|hash|idempotency|lookup|object|partition|primary|public|row|sort|unique)[ _-]?keys?|(?<![a-z])key (?:change|decision|fact|feature|file|finding|idea|insight|lesson|point|question|result|step|takeaway)|(?:cached|completion|context|input|max|output|prompt|reasoning|thinking|total)[ _-]?tokens?|(?:\d{3}|\d[km]) tokens?|tokens?[ _-]?(?:budget|cost|count|limit|usage|window)|passw(?:ord|ort|d)[ _-]?(?:change|field|form|input|manager|page|policy|reset|rule)/gi;
-const nearness = 200;
 /** How far a line is indented, and its sign when it stands in a list. */
 function lineStart(line: string): { indent: number; sign: string } {
   const [, indent = "", sign = ""] =
@@ -681,7 +732,7 @@ function stringContainsSecret(
     Array.from(value.matchAll(credentialUri)).some(
       ([, login = ""]) => !isSampleLogin(login),
     ) ||
-    hasCredentialAssignment(value, partial) ||
+    hasCredentialAssignment(value, partial, cut) ||
     hasSecretInText(value, partial, cut)
   );
 }

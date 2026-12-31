@@ -467,6 +467,10 @@ async function prepareInputs(
               issue = "source-changed";
               return;
             }
+            if (containsDetectedSecret(record)) {
+              issue = "policy";
+              return;
+            }
             if (fullRecords && bytes.byteLength > maxContent) {
               tooLarge += bytes.byteLength;
               return;
@@ -492,7 +496,11 @@ async function prepareInputs(
             );
           },
         },
-        signal === undefined ? {} : { signal },
+        {
+          // Only the selected notes are judged, above: another one that seems to hold a key does not block them.
+          secretPolicy: "allow-unchecked",
+          ...(signal === undefined ? {} : { signal }),
+        },
       );
       if (
         !exported.ok ||

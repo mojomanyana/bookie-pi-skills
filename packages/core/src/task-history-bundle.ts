@@ -30,7 +30,9 @@ type Checkpoint = {
   boundary: FileBoundary;
   manifest: TaskFileManifest;
 };
-type BlobEntry = { sha256: string; data: string };
+/** A file that seems to hold a password or a key is withheld: its name, size and digest stay in the list of files. */
+type BlobEntry =
+  { sha256: string; data: string } | { sha256: string; withheld: true };
 interface TaskRecords {
   taskId: string;
   captureGaps: number;
@@ -309,9 +311,18 @@ function unpack(input: unknown): TaskBundle {
   for (const taskId of taskIds) visit(taskId);
   const blobs = boundedList(x.blobs, MAX_ARCHIVE_ROWS)
     .map((raw) => {
-      const b = shape(raw, ["sha256", "data"]);
+      const isWithheld =
+        raw !== null &&
+        typeof raw === "object" &&
+        "withheld" in raw &&
+        raw.withheld === true;
+      const b = shape(raw, ["sha256", isWithheld ? "withheld" : "data"]);
       const sha256 = id(b.sha256, digest),
         size = wanted.get(sha256);
+      if (isWithheld && size !== undefined) {
+        wanted.delete(sha256);
+        return { sha256, withheld: true as const };
+      }
       if (
         size === undefined ||
         typeof b.data !== "string" ||
@@ -327,8 +338,7 @@ function unpack(input: unknown): TaskBundle {
         return failure("blob digest mismatch");
       // v1 only exports admitted text files. An imported archive is untrusted data.
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (text.includes("\0") || containsDetectedSecret(text))
-        return failure("withheld file content");
+      if (text.includes("\0")) return failure("withheld file content");
       wanted.delete(sha256);
       return { sha256, data: b.data };
     })
@@ -352,6 +362,22 @@ function unpack(input: unknown): TaskBundle {
   return { ...body, bundleId };
 }
 
+/**
+ * The same history without the files that seem to hold a password or a key. An earlier version may have saved one that
+ * the detector knows only now, and that one must not stop the others. The bundle gets the digest of what is left.
+ */
+function withhold(bundle: TaskBundle): TaskBundle {
+  const blobs = bundle.blobs.map((blob) =>
+    "data" in blob &&
+    containsDetectedSecret(Buffer.from(blob.data, "base64").toString("utf8"))
+      ? { sha256: blob.sha256, withheld: true as const }
+      : blob,
+  );
+  if (blobs.every((blob, at) => blob === bundle.blobs[at])) return bundle;
+  const rest = { ...bundle, blobs, bundleId: undefined };
+  return { ...rest, bundleId: sha(JSON.stringify(rest)) };
+}
+
 /** Export only the selected task and its referenced file bytes. No repository paths,
  * Git ancestors, runtime credentials or restore instructions enter the archive. */
 export async function exportTaskBundle(
@@ -359,7 +385,7 @@ export async function exportTaskBundle(
   selection: TaskSelection,
 ): Promise<TaskBundle> {
   const source = await store.bundle(selection);
-  const result = await materializeBundle(store, source);
+  const result = withhold(await materializeBundle(store, source));
   const current = await store.selected();
   if (
     current?.taskId !== selection.taskId ||
@@ -442,7 +468,7 @@ function bundleFacts(bundle: TaskBundle) {
 }
 export async function importTaskBundle(store: TaskHistory, input: unknown) {
   await store.assertCurrent();
-  const bundle = unpack(input);
+  const bundle = withhold(unpack(input));
   const facts = bundleFacts(bundle);
   const duplicate = await store.retainImport(
     bundle.projectId,
@@ -465,7 +491,7 @@ export async function readImportedTaskBundle(
   const bundle = unpack(JSON.parse(serialized));
   if (bundle.bundleId !== bundleId)
     return failure("stored bundle identity mismatch");
-  return bundle;
+  return withhold(bundle);
 }
 
 export type ArchiveScope = "task" | "project";
@@ -589,8 +615,7 @@ function archiveBody(input: unknown) {
       // eslint-disable-next-line no-control-regex -- Archived notes exclude non-printing controls except tabs and line breaks.
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(
         note.sourceText,
-      ) ||
-      containsDetectedSecret(note.sourceText)
+      )
     )
       return failure("withheld or mismatched note");
     distinct(seen, note.path);
@@ -657,6 +682,24 @@ function historicalArchive(input: unknown): HistoryArchive {
     return failure("archive digest mismatch");
   return { ...body, archiveId: archiveId as string };
 }
+/** The same archive without the files and notes that seem to hold a password or a key. */
+function withholdFromArchive(archive: HistoryArchive): HistoryArchive {
+  const { records, limited } = archive.memory;
+  const bundles = archive.bundles.map(withhold);
+  const kept = records.filter(
+    ({ sourceText }) => !containsDetectedSecret(sourceText),
+  );
+  const complete = kept.length === records.length;
+  if (complete && bundles.every((b, at) => b === archive.bundles[at]))
+    return archive;
+  const rest = {
+    ...archive,
+    bundles,
+    memory: { records: kept, limited: limited || !complete },
+    archiveId: undefined,
+  };
+  return { ...rest, archiveId: sha(JSON.stringify(rest)) };
+}
 
 /** The runtime supplies a fresh operator-approved, scoped canonical memory reader.
  * A project archive never changes active selection to visit another task. */
@@ -685,17 +728,21 @@ export async function exportHistoryArchive(
     bundles,
     memory,
   });
+  const archive = withholdFromArchive({
+    ...body,
+    archiveId: sha(JSON.stringify(body)),
+  });
   const current = await store.selected();
   if (
     current?.taskId !== selection.taskId ||
     current.revision !== selection.revision
   )
     throw Error("Task selection changed during export.");
-  return { ...body, archiveId: sha(JSON.stringify(body)) };
+  return archive;
 }
 export async function importHistoryArchive(store: TaskHistory, input: unknown) {
   await store.assertCurrent();
-  const archive = historicalArchive(input);
+  const archive = withholdFromArchive(historicalArchive(input));
   const duplicate = await store.retainImport(
     archive.projectId,
     archive.selectedTaskId,
@@ -720,5 +767,5 @@ export async function readImportedHistoryArchive(
   const result = historicalArchive(JSON.parse(stored));
   if (result.archiveId !== archiveId)
     return failure("stored archive identity mismatch");
-  return result;
+  return withholdFromArchive(result);
 }

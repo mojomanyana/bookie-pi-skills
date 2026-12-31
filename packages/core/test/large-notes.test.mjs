@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -320,18 +321,20 @@ test("the index of version 4 stays as version 4 left it, so that going back does
   };
   const path = "projects/fixture/activities/many-1.md";
   const { mtimeMs } = await stat(join(root, path));
-  old((db) => {
-    db.exec(`
-      CREATE TABLE doc_meta (path TEXT PRIMARY KEY, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL, sensitivity TEXT NOT NULL);
-      CREATE VIRTUAL TABLE doc_fts USING fts5(path UNINDEXED, title, body, tokenize = 'porter unicode61');`);
-    db.prepare(
-      "INSERT INTO doc_meta VALUES (?, ?, 'x', 'Outcome', 'internal')",
-    ).run(path, Math.floor(mtimeMs));
-    db.prepare("INSERT INTO doc_fts VALUES (?, 'Outcome', ?)").run(
-      path,
-      log(32_000),
-    );
-  });
+  const indexed = (mtime) =>
+    old((db) => {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS doc_meta (path TEXT PRIMARY KEY, mtime_ms INTEGER NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL, sensitivity TEXT NOT NULL);
+      CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(path UNINDEXED, title, body, tokenize = 'porter unicode61');`);
+      db.prepare(
+        "INSERT INTO doc_meta VALUES (?, ?, 'x', 'Outcome', 'internal')",
+      ).run(path, Math.floor(mtime));
+      db.prepare("INSERT INTO doc_fts VALUES (?, 'Outcome', ?)").run(
+        path,
+        log(32_000),
+      );
+    });
+  indexed(mtimeMs);
   const rows = () =>
     old((db) => [
       db.prepare("SELECT * FROM doc_meta").all(),
@@ -342,6 +345,15 @@ test("the index of version 4 stays as version 4 left it, so that going back does
   const [note] = await queryVaultFts(root, index, "lighthouse", 3);
   assert.equal(note?.title, "Note 1");
   assert.deepEqual(rows(), before);
+  // The old text of a note that is changed or deleted does not stay there. Version 4 reads a changed one again.
+  const file = join(root, path);
+  await utimes(file, 1_000, 1_000);
+  await queryVaultFts(root, index, "lighthouse", 3);
+  assert.deepEqual(rows(), [[], []]);
+  indexed(1_000_000);
+  await rm(file);
+  await queryVaultFts(root, index, "lighthouse", 3);
+  assert.deepEqual(rows(), [[], []]);
 });
 
 test("the reminder looks at every word of a long message, wherever the question stands", async (t) => {

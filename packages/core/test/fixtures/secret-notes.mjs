@@ -50,6 +50,8 @@ const value = madeUp(16, "8f3k2j4h5g6f7d8s9a0b");
 const hash = madeUp(32, "0123456789abcdef");
 /** A key of a kind that is in no list. */
 const unknownKey = madeUp(32);
+/** Everybody may know the address of a contract. */
+const contract = `0x${madeUp(40, "0123456789abcdefABCDEF")}`;
 /** Nothing but the words around it says that this is a key or a password. */
 export const describedKeys = Object.freeze([
   `API key: ${value}`,
@@ -106,6 +108,19 @@ export const describedKeys = Object.freeze([
   "The admin password was changed to Tiger-77-Lily.",
   "Login for staging: user admin, password Blue-Kettle-42",
   "SMTP_USER=alice SMTP_PASS=pineapple",
+  // Made at random, a password may look like a path, a comparison, a call or an element of a list.
+  "DB_PASSWORD=/3W+kcThdpgk20O/",
+  "DB_PASSWORD==7k9!xQ2mLp",
+  "DB_PASSWORD='j4f7(4fp1a))dise'",
+  "DB_PASSWORD='t(dc+pe1)c&!g#5!'",
+  "DB_PASSWORD='wd7[m9b|3RXkx{c/'",
+  '{"password":"/dRd9WE8EgmM/rdZ"}',
+  "password: /o7TuLmbxrOtwQgg",
+  // No variables of a call.
+  "login(password=hunter2)",
+  "Staging (password=pineapple)",
+  "The call(s) need\nDB_PASSWORD=pineapple",
+  `private key: 0x${madeUp(64, "0123456789abcdef")}`,
   "jdbc:mysql://db/app?user=alice&password=pineapple",
   "Das Passwort ist Tr0ub4dor&3",
   "## Password\n\nTr0ub4dor&3",
@@ -275,6 +290,21 @@ export const ordinaryNotes = Object.freeze([
   "class Login(BaseModel): email: str; password: SecretStr",
   'let token = std::env::var("API_TOKEN")?;',
   "The script comes from https://cdn.example.com/a.js?v=3&sig=1, a wrong signature gives 403.",
+  // Code
+  "client = OpenAI(api_key=key)",
+  "client = Anthropic(api_key=settings.anthropic_key)",
+  "bot = Bot(token=token)",
+  "db = connect(host=get(name), password=password)",
+  "client = OpenAI(\n    api_key=key,\n    base_url=url,\n)",
+  "if (password==password2) return;",
+  "if(e.token==t.token&&e.key==16)next();",
+  'password = os.environ["DB_PASSWORD"].strip()',
+  "password = sha256(salt + pw).hexdigest()",
+  "GOOGLE_APPLICATION_CREDENTIALS=/srv/keys/my-project-1a2b3c4d5e6f.json",
+  "Token file: C:\\Users\\anna\\AwsSigV4Signer\\token",
+  // The address of a contract
+  `The bridge reads balances of the USDC token at ${contract} every hour.`,
+  `USDC token: ${contract}`,
   "The password is Base-64 encoded, then AES-256-GCM encrypted; the password was SHA-256 hashed before.",
   // Ids and hashes
   `Cache key: ${hash}`,

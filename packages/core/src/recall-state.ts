@@ -660,17 +660,30 @@ async function withRoom(
   const wanted = new Set<string>();
   for (const { target } of state.controls)
     if (target.kind === "producer") wanted.add(target.registrationId);
+  const keepNamed = (source: Uint8Array) => {
+    const text = Buffer.from(source).toString("latin1");
+    for (const id of text.match(/sha256:[a-f0-9]{64}/gu) ?? []) wanted.add(id);
+  };
+  const limits = validationLimits({});
   const scan = await scanVaultForQuery({
     rootPath: root,
-    limits: validationLimits({}),
+    limits,
     ...(signal === undefined ? {} : { signal }),
-    visit({ sourceBytes }) {
-      const text = Buffer.from(sourceBytes).toString("latin1");
-      for (const id of text.match(/sha256:[a-f0-9]{64}/gu) ?? [])
-        wanted.add(id);
-    },
+    visit: ({ sourceBytes }) => keepNamed(sourceBytes),
   });
   if (!scan.complete) return state;
+  // A note with a mistake in its header names its references all the same.
+  for (const path of scan.invalidPaths) {
+    const read = await readSafeBoundedFile(
+      root,
+      path.slice(1),
+      limits.maxConceptBytes,
+      signal,
+      createPathTracker(),
+    );
+    if (!read.ok) return state;
+    keepNamed(read.bytes);
+  }
   let forgotten = 0;
   return {
     ...state,

@@ -203,6 +203,130 @@ function note(number, text) {
   };
 }
 
+/** Saves one more file, as an earlier version did that did not know this kind of key yet. */
+async function captureAsBefore({ root, store }, task, name, text) {
+  await writeFile(join(root, "a.txt"), "Harmless\n");
+  await writeFile(join(root, name), "x");
+  await store.capture(
+    task,
+    await captureTaskFiles(root, ["a.txt", name], noChange),
+  );
+  const db = new DatabaseSync(join(root, "task-history-v1.sqlite"));
+  const old = sha256("x");
+  db.prepare("UPDATE staging SET digest=?, bytes=? WHERE digest=?").run(
+    sha256(text),
+    Buffer.from(text),
+    old,
+  );
+  db.prepare(
+    "UPDATE checkpoints SET manifest=replace(replace(manifest,?,?),'\"size\":1}',?) WHERE object IS NULL",
+  ).run(old, sha256(text), `"size":${text.length}}`);
+  db.close();
+  await publishTaskFiles(store);
+}
+/** The archive of a version that did not leave anything out. */
+function complete(archive, text, extra = []) {
+  const { archiveId, ...body } = structuredClone(archive);
+  assert.match(archiveId, /^[0-9a-f]{64}$/);
+  body.bundles = body.bundles.map((bundle) =>
+    rehash({
+      ...bundle,
+      blobs: bundle.blobs.map((blob) =>
+        blob.sha256 === sha256(text)
+          ? { sha256: blob.sha256, data: Buffer.from(text).toString("base64") }
+          : blob,
+      ),
+    }),
+  );
+  body.memory.records.push(...extra);
+  return { ...body, archiveId: sha256(JSON.stringify(body)) };
+}
+
+test("a file or a note that looks like a key only now is left out, and the rest of the archive travels", async (t) => {
+  const from = await workspace(t, "PRJ-00000000000000000000000001");
+  const to = await workspace(t, "PRJ-00000000000000000000000002");
+  const secret = "DB_PASSWORD=pineapple\n";
+  const task = await from.store.selectNew("Login work");
+  await captureAsBefore(from, task, "setup.txt", secret);
+  const left = { sha256: sha256(secret), withheld: true };
+  const kept = {
+    sha256: sha256("Harmless\n"),
+    data: Buffer.from("Harmless\n").toString("base64"),
+  };
+  const texts = (bundle) =>
+    [...bundle.blobs].sort((a) => ("withheld" in a ? 1 : -1));
+
+  // Export: the list of files still names it, with its size and digest.
+  const single = await exportTaskBundle(from.store, task);
+  assert.deepEqual(texts(single), [kept, left]);
+  assert.deepEqual(
+    single.checkpoints[0].manifest.entries.map((e) => [e.path, e.status]),
+    [
+      ["a.txt", "file"],
+      ["setup.txt", "file"],
+    ],
+  );
+  const plain = note(1, "Berth 1.");
+  const all = await exportHistoryArchive(from.store, task, "project", () => ({
+    records: [plain, note(2, secret)],
+    limited: false,
+  }));
+  assert.deepEqual(texts(all.bundles[0]), [kept, left]);
+  assert.deepEqual(all.memory, { records: [plain], limited: true });
+
+  // Import: the archive of the earlier version holds the text; it is not kept here.
+  const old = complete(all, secret, [note(2, secret)]);
+  const receipt = await importHistoryArchive(to.store, old);
+  assert.equal(receipt.duplicate, false);
+  assert.equal((await importHistoryArchive(to.store, old)).duplicate, true);
+  const saved = await to.store.readImport(receipt.bundleId);
+  assert.equal(saved.includes("pineapple"), false);
+  assert.equal(saved.includes(Buffer.from(secret).toString("base64")), false);
+  const read = await readImportedHistoryArchive(to.store, receipt.bundleId);
+  assert.deepEqual(read, all);
+  const oldBundle = old.bundles[0];
+  const second = await importTaskBundle(to.store, oldBundle);
+  assert.deepEqual(
+    await readImportedTaskBundle(to.store, second.bundleId),
+    single,
+  );
+
+  // Reading what the earlier version imported, and importing the same work again.
+  const before = await workspace(t, "PRJ-00000000000000000000000002");
+  const facts = [oldBundle.checkpoints[0]].map((row) => ({
+    taskId: oldBundle.taskId,
+    id: row.checkpointId,
+    digest: sha256(JSON.stringify(row)),
+  }));
+  for (const [id, archive] of [
+    [old.archiveId, old],
+    [oldBundle.bundleId, oldBundle],
+  ])
+    await before.store.retainImport(
+      old.projectId,
+      oldBundle.taskId,
+      id,
+      JSON.stringify(archive),
+      facts,
+    );
+  assert.deepEqual(
+    await readImportedHistoryArchive(before.store, old.archiveId),
+    all,
+  );
+  assert.deepEqual(
+    await readImportedTaskBundle(before.store, oldBundle.bundleId),
+    single,
+  );
+  await importHistoryArchive(before.store, old);
+  await importHistoryArchive(before.store, all);
+
+  // A text that is missing without a word is still a damaged archive.
+  await assert.rejects(
+    importTaskBundle(to.store, rehash({ ...single, blobs: [kept] })),
+    /missing/,
+  );
+});
+
 test("years of work fit one archive: many tasks, events, file versions and long notes", async (t) => {
   const from = await workspace(t, "PRJ-00000000000000000000000001");
   const to = await workspace(t, "PRJ-00000000000000000000000002");

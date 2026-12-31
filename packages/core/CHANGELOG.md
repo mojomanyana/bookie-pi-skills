@@ -17,18 +17,20 @@
 
 ### Passwords and keys
 
-- The detector also knows keys of npm, GitLab, Hugging Face, PyPI and SendGrid, signed web tokens, signed addresses, webhook addresses, and passwords in a sentence or a command. Ordinary notes about tokens, passwords and model limits pass.
+- The detector also knows keys of npm, GitLab, Hugging Face, PyPI and SendGrid, signed web tokens, signed addresses, webhook addresses, and passwords in a sentence or a command. Ordinary notes about tokens, passwords and model limits pass, and so does code such as `OpenAI(api_key=key)`.
+- A note of an earlier version that seems to hold a key now is withheld: the reminder, prepared contexts and selected exports leave it out or answer `policy`. It no longer blocks the other notes of a commit. `exportCanonicalJsonl` still refuses the whole vault as long as it holds such a note.
 
 ### Reminder index
 
-- The index reads whole notes and considers up to 200 different words of a query. It has tables of its own in the same file; those of earlier versions stay as they are.
+- The index reads whole notes and considers up to 200 different words of a query. It has tables of its own in the same file. Those of earlier versions stay for the way back; only the old text of changed and deleted notes is removed from them.
 
 ### Task history and links
 
 - One archive holds 256 MiB, 5,000 tasks and 500,000 entries.
+- A file or a note that seems to hold a key no longer stops an archive, neither when it is exported nor when it is imported or read. Only that one is left out: a file stays in the list with its name, size and digest and is marked `withheld` instead of its `data`; for a note `memory.limited` is set. Archives of earlier versions can be read. An earlier version refuses an archive with a file marked in this way.
 - A full list of producer references makes room by forgetting the oldest ones that no note names and no control uses.
 
-Existing vaults need no migration.
+Existing vaults and task histories need no migration.
 
 ## [1.6.0-v4.2]
 

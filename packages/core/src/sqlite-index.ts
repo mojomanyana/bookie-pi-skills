@@ -265,6 +265,30 @@ function addExcerpts(
   db.exec("ROLLBACK");
 }
 
+/** The old text of a note that has been changed or deleted since does not stay in the tables of an earlier version. */
+function forgetInEarlierTables(
+  db: SqliteDb,
+  times: ReadonlyMap<string, number>,
+): void {
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE name IN ('doc_meta', 'doc_fts')",
+    )
+    .all();
+  if (tables.length < 2) return;
+  const old = db
+    .prepare("SELECT path, mtime_ms FROM doc_meta")
+    .all()
+    .filter((row) => times.get(String(row.path)) !== Number(row.mtime_ms))
+    .map((row) => String(row.path));
+  if (old.length === 0) return;
+  // All at once, because each look for a path reads all texts.
+  for (const table of ["doc_fts", "doc_meta"])
+    db.prepare(
+      `DELETE FROM ${table} WHERE path IN (SELECT value FROM json_each(?))`,
+    ).run(JSON.stringify(old));
+}
+
 /**
  * Rebuildable local SQLite FTS5 index over a canonical OKF Markdown vault.
  * Uses Node 24's built-in `node:sqlite` (zero native npm dependencies, zero daemon).
@@ -284,7 +308,7 @@ export async function queryVaultFts(
   const db = await openSqlite(indexDbPath);
   if (!db) return [];
   try {
-    // An earlier version keeps its own tables, doc_meta and doc_fts, in the same file. They stay as they are: with whole
+    // An earlier version keeps its own tables, doc_meta and doc_fts, in the same file. Nothing is added to them: with whole
     // long notes in them its reminder would take a minute.
     db.exec(`
       CREATE TABLE IF NOT EXISTS note_meta (
@@ -305,6 +329,7 @@ export async function queryVaultFts(
 
     const files = collectMarkdownFiles(vaultDir);
     const seen = new Set<string>();
+    const times = new Map<string, number>();
     const insertMeta = db.prepare(
       "INSERT INTO note_meta (path, mtime_ms, sha256, title, sensitivity, replaces) VALUES (?, ?, ?, ?, ?, ?)",
     );
@@ -335,8 +360,9 @@ export async function queryVaultFts(
         } catch {
           continue;
         }
-        if (st.size > DEFAULT_MAX_CONCEPT_BYTES) continue;
         const mtimeMs = Math.floor(st.mtimeMs);
+        times.set(rel, mtimeMs);
+        if (st.size > DEFAULT_MAX_CONCEPT_BYTES) continue;
         if (existing.get(rel) === mtimeMs) {
           seen.add(rel);
           continue;
@@ -369,6 +395,7 @@ export async function queryVaultFts(
 
       for (const stalePath of existing.keys())
         if (!seen.has(stalePath)) forget(stalePath);
+      forgetInEarlierTables(db, times);
       db.exec("COMMIT");
     } catch (txErr) {
       try {
