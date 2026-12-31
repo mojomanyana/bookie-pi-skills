@@ -28,6 +28,10 @@ Pi does not activate `tool_search` or `codemode` by default, so a deferred tool 
 - Authority is unchanged: trust, disclosure and approval are still checked when a tool runs. Untrusted retrieved text can cause a declaration, but only of a tool that was always declared before this change.
 - Other deferred Bookie tools (`bookie_write`, `bookie_validate`, `bookie_export`, `bookie_context_prepare`, `bookie_context_read`) keep their existing reach: callable by other tools, declared only through `tool_search` or `codemode` when the operator enables them.
 
+## Amendment for pi-bookie 1.6.0-v4.3
+
+Only `bookie_search` and `bookie_remember` stay declared from the first request. `bookie_read` is declared with the first project reminder, because it names the paths of notes, and after a successful lookup. `bookie_checkpoint` joins the contextual tools. A lookup no longer declares `bookie_reference_read` and `bookie_task_history`; the other rules of point 2 still do.
+
 ## Rollback
 
 `PI_BOOKIE_EAGER_TOOLS=1` declares all seven from the first request again. `PI_BOOKIE_DEFER_TOOLS=1` keeps its existing meaning: Bookie activates nothing. Neither changes canonical data.

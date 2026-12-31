@@ -1,5 +1,35 @@
 # pi-bookie-core release notes
 
+## [1.6.0-v4.3]
+
+### Long notes and large vaults
+
+- A checkpoint text can have 400,000 bytes instead of 24,000, and any number of fragments. When a text is too large, `prepareCheckpoint` returns its size in `bytes`.
+- Recall and prepared contexts read the whole vault, up to 50,000 concepts and 512 MiB, instead of 2,000 concepts and 16 MiB.
+- `searchVault`, `recallVault` and `suggestVault` take an `offset` for the next page. In a long note the excerpt shows the place of the match, and `excerptOffset` says where it stands.
+- `inspectConcept` takes a `contentOffset` and returns `nextOffset`. The new `inspectConcepts` reads several paths in one scan.
+- A prepared context holds 200 notes and 1 MiB of text, instead of 16 notes and 48,000 bytes. A selected export holds the same.
+- A statement in the timeline may rest on up to 100 others instead of twelve.
+
+### Corrected notes
+
+- A note can name the notes it replaces in `bookie.replaces`. Search, recall, suggestions and exact reads report `replacedBy` for the older ones. `searchVault` and `recallVault` leave them out with `currentOnly`, and the reminder never shows them.
+
+### Passwords and keys
+
+- The detector also knows keys of npm, GitLab, Hugging Face, PyPI and SendGrid, signed web tokens, signed addresses, webhook addresses, and passwords in a sentence or a command. Ordinary notes about tokens, passwords and model limits pass.
+
+### Reminder index
+
+- The index reads whole notes and considers up to 200 different words of a query. It has tables of its own in the same file; those of earlier versions stay as they are.
+
+### Task history and links
+
+- One archive holds 256 MiB, 5,000 tasks and 500,000 entries.
+- A full list of producer references makes room by forgetting the oldest ones that no note names and no control uses.
+
+Existing vaults need no migration.
+
 ## [1.6.0-v4.2]
 
 - Companion release for pi-bookie 1.6.0-v4.2. Core behavior is unchanged.
