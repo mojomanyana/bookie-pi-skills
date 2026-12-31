@@ -15,8 +15,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import registerBookie from "../dist/index.js";
-import { modelContext } from "./disclosure-fixture.mjs";
+import { countLooks, modelContext } from "./disclosure-fixture.mjs";
 
 const channel = "pi-daddy:request-project-memory-owner-v1";
 
@@ -2637,7 +2638,10 @@ test("a save shows one line, and the whole receipt when it is opened", async (t)
   const note = { title: "Port", summary: "Staging runs on port 5000." };
   const run = () => tool.execute("id", note, undefined, undefined, h.ctx);
   const draw = (result, expanded, width = 80) =>
-    tool.renderResult(result, { expanded, isPartial: false }).render(width);
+    tool
+      .renderResult(result, { expanded, isPartial: false })
+      .render(width)
+      .map((row) => row.trimEnd());
   const first = await run();
   assert.deepEqual(draw(first, false), ["Note saved."]);
   assert.equal(draw(first, true).join(""), first.content[0].text);
@@ -2645,6 +2649,24 @@ test("a save shows one line, and the whole receipt when it is opened", async (t)
   assert.deepEqual(draw(await run(), false), ["This note was saved before."]);
   const failed = { content: [{ type: "text", text: "Not saved: x" }] };
   assert.deepEqual(draw(failed, false), ["Not saved: x"]);
+  // Pi ends when a line is wider than the window, and one Japanese character or emoji takes two columns.
+  for (const summary of [
+    "デプロイは金曜日に行います。担当はアナとトムです。リリースノートはマルタが書きます。",
+    "✅ Tests pass, ✅ build works, ✅ release notes written. Deploy is on Friday.",
+  ]) {
+    const save = (text) =>
+      tool.execute("id", { title: summary, summary: text }, null, null, h.ctx);
+    await save(summary);
+    const second = await save("Deploy is on Monday.");
+    assert.ok(second.content[0].text.includes(summary.slice(0, 20)));
+    const wrong = { content: [{ type: "text", text: "Error: " + summary }] };
+    for (const [result, expanded] of [
+      [second, true],
+      [wrong, false],
+    ])
+      for (const row of draw(result, expanded))
+        assert.ok(visibleWidth(row) <= 80, row);
+  }
   await h.event("session_shutdown");
 });
 test("one note about tokens does not silence the others in a managed project", async (t) => {
@@ -2762,6 +2784,96 @@ test("without a package that decides about windows the reminder keeps its place 
   ]);
   assert.deepEqual(third.slice(0, 5), second);
 });
+test("Bookie says nothing about its own checkpoint at a compaction while Director leads the window", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-compaction-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "work"));
+  await mkdir(join(root, "agent"));
+  const h = host(join(root, "work"), true, "talk", false, { auto: true });
+  let leads = false,
+    said = [];
+  h.events.on("principal:director:v1", (q) => q.reply({ leads: () => leads }));
+  h.ctx.ui.notify = (text) => said.push(text);
+  await h.event("session_start");
+  t.after(() => h.event("session_shutdown"));
+  const compact = () =>
+    h.event("session_before_compact", {
+      preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+    });
+  await compact();
+  assert.equal(said.length, 2);
+  assert.match(said[0], /No prepared Bookie checkpoint/u);
+  assert.match(said[1], /skipped automatic checkpoint/u);
+  leads = true;
+  said = [];
+  await compact();
+  assert.deepEqual(said, []);
+});
+for (const alone of [false, true])
+  test(
+    "a request does not read the notes again for the reminder, and a corrected note leaves it" +
+      (alone ? ", without a package that decides about windows" : ""),
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "bookie-corrected-"));
+      const old = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      t.after(async () => {
+        if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = old;
+        await rm(root, { recursive: true, force: true });
+      });
+      await mkdir(join(root, "work"));
+      await mkdir(join(root, "agent"));
+      const h = host(join(root, "work"), true, "talk", false, { auto: true });
+      h.ctx.mode = "tui";
+      if (!alone)
+        h.events.on("principal:work-root:v1", (q) => {
+          q.installed?.();
+          q.allow();
+        });
+      await h.event("session_start");
+      t.after(() => h.event("session_shutdown"));
+      const save = async (title, summary, replaces) =>
+        JSON.parse(
+          await h.call("bookie_remember", {
+            title,
+            summary,
+            ...(replaces ? { replaces } : {}),
+          }),
+        ).readBack.value;
+      const port = await save("Harbour port", "The harbour uses port 8080.");
+      const crane = await save("Harbour crane", "The harbour crane is red.");
+      const looks = countLooks(t);
+      await h.event("before_agent_start", {
+        messageType: "user",
+        prompt: "harbour",
+        systemPromptOptions: { sections: {} },
+      });
+      // One for the dashboard, and beside a package that decides about windows one for the reminder.
+      assert.equal(looks(), alone ? 1 : 2);
+      const messages = [
+        { role: "system", timestamp: 0 },
+        { role: "user", timestamp: 1 },
+      ];
+      const first = await h.temporary(messages);
+      assert.match(first[1].content, /port 8080/u);
+      assert.ok(first[1].content.includes(crane));
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), 0);
+      // A note that the reminder does not name changes nothing.
+      const gate = await save("Gate", "The gate is shut.");
+      await save("Gate", "The gate is open.", [gate]);
+      assert.deepEqual(await h.temporary(messages), first);
+      await save("Harbour port", "The harbour uses port 9090.", [port]);
+      assert.deepEqual(await h.temporary(messages), messages);
+    },
+  );
 for (const [lost, alone] of [
   "owner",
   "source",

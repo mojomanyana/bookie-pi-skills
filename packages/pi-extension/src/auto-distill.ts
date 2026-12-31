@@ -15,6 +15,7 @@ import {
 import type { createManagedMemory } from "./managed-memory.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
+import { directorHere } from "./director-here.js";
 import { MAX_LINE, MAX_TITLE, shorten } from "./open-choice.js";
 
 /** What the model for summaries reads at most: this many answers, and this many characters in all. */
@@ -329,24 +330,27 @@ export function registerAutoDistill(
     }
     if (ecoConfig?.bookie?.autoDistill === false) return;
     if (!authority.canManage() || !disclosure.canManage()) return;
+    // Nothing is lost without this checkpoint: the conversation stays in Pi's session file.
+    const speaks = () => ctx.hasUI && !directorHere(pi);
     try {
       const selected = await managed.get(ctx).catch(() => undefined);
       const root = selected?.vault?.root;
       if (!root || !existsSync(root)) return;
       const res = await distillSessionCheckpoint(ctx, root, event.signal);
-      if (res.saved && ctx.hasUI) {
+      if (!speaks()) return;
+      if (res.saved) {
         ctx.ui.notify(
           "Bookie auto-distilled checkpoint before compaction.",
           "info",
         );
-      } else if (ctx.hasUI && !res.saved) {
+      } else {
         ctx.ui.notify(
           `Bookie skipped automatic checkpoint: ${res.reason ?? "unavailable"}.`,
           "warning",
         );
       }
     } catch {
-      if (ctx.hasUI)
+      if (speaks())
         ctx.ui.notify(
           "Bookie could not finish the automatic checkpoint.",
           "warning",

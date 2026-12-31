@@ -5,9 +5,10 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
-  inspectConcept,
+  inspectConcepts,
   loadConcept,
   containsDetectedSecret,
+  type InspectConceptSuccess,
 } from "pi-bookie-core";
 import type { createManagedMemory } from "./managed-memory.js";
 import type { createDisclosureAuthority } from "./disclosure-authority.js";
@@ -19,8 +20,11 @@ type Managed = ReturnType<typeof createManagedMemory>;
 type Disclosure = ReturnType<typeof createDisclosureAuthority>;
 type Ticket = Awaited<ReturnType<Disclosure["capture"]>>;
 type Locator = { path: string; stamp: string; snippet: string };
+type Notes = Awaited<ReturnType<typeof inspectConcepts>>;
 type Visible = {
   id: string;
+  /** The notes it shows. */
+  paths: readonly string[];
   /** The text for the next request; throws when it may no longer be shown. */
   content(): Promise<string>;
   time: number;
@@ -44,12 +48,19 @@ export const holdsSecret = (name: string, excerpt: string) => {
   const value = /^[^\s…]+(?:\s+[^\s…]+)?(?<!\.)(?=\s+#\s|\s*$)/u.test(text);
   return containsDetectedSecret(name + (value ? ": " : ": see ") + text);
 };
-async function source(ticket: Ticket, path: string) {
+/**
+ * Another answer than before means that one of these files was written. Before each request only the few files of the
+ * reminder are looked at in this way: reading all notes again takes a second for some hundred.
+ */
+const look = async (root: string, paths: readonly string[]) =>
+  (await Promise.all(paths.map((path) => stat(join(root, path)))))
+    .map((f) => [f.ino, f.size, f.mtimeMs].join(" "))
+    .join("\n");
+function source(ticket: Ticket, path: string, item?: InspectConceptSuccess) {
   if (!path.startsWith("/") || path.startsWith("//") || !safe(path))
     throw unavailable();
-  const item = await inspectConcept(ticket.root, { path });
   if (
-    !item.ok ||
+    !item ||
     item.source.path !== path ||
     item.handling !== "ordinary" ||
     item.sourceTruncated ||
@@ -134,11 +145,19 @@ export function transientRecall(
     if (!id || !valid(ctx)) return false;
     const ticket = await disclosure.capture(canonical, ctx, "canonical");
     if (!ticket.managedWorkspace) return false;
+    const offered = hits.slice(0, 3).map(({ path, snippet }) => ({
+      path: path.startsWith("/") ? path : "/" + path,
+      snippet,
+    }));
+    const files = new Map<string, string>();
+    for (const { path } of offered)
+      files.set(path, await look(ticket.root, [path]).catch(() => ""));
+    const notes = await inspectConcepts(ticket.root, new Set(files.keys()));
     const sources: Locator[] = [];
-    for (const hit of hits.slice(0, 3)) {
-      const path = hit.path.startsWith("/") ? hit.path : "/" + hit.path;
+    for (const hit of offered) {
+      const { path } = hit;
       try {
-        const { name, body, stamp } = await source(ticket, path);
+        const { name, body, stamp } = source(ticket, path, notes?.get(path));
         const excerpt = plain(hit.snippet.replace(/^…|…$/gu, ""));
         // An outdated or tampered index must never reintroduce an old excerpt.
         if (!excerpt || !safe(excerpt) || !body.includes(excerpt)) continue;
@@ -156,15 +175,27 @@ export function transientRecall(
       id !== ctx.sessionManager.getSessionId()
     )
       return false;
-    const content = () => reread(ticket, sources);
-    snapshot = { content, id, time: Date.now(), epoch: n };
+    const paths = sources.map(({ path }) => path);
+    let text = compose(ticket, sources, notes),
+      seen = paths.map((path) => files.get(path)).join("\n");
+    const content = async () => {
+      await ticket.assertCurrent();
+      const now = await look(ticket.root, paths);
+      if (now !== seen) {
+        const again = await inspectConcepts(ticket.root, new Set(paths));
+        text = compose(ticket, sources, again);
+        seen = now;
+        await ticket.assertCurrent();
+      }
+      return text;
+    };
+    snapshot = { content, id, paths, time: Date.now(), epoch: n };
     return true;
   }
-  async function reread(ticket: Ticket, sources: readonly Locator[]) {
-    await ticket.assertCurrent();
+  function compose(ticket: Ticket, sources: readonly Locator[], notes: Notes) {
     let content = title;
     for (const { path, stamp, snippet } of sources) {
-      const current = await source(ticket, path);
+      const current = source(ticket, path, notes?.get(path));
       if (stamp !== current.stamp || !current.body.includes(snippet))
         throw unavailable();
       // Two versions of a fact can come back: the day tells which one is newer.
@@ -175,13 +206,11 @@ export function transientRecall(
       if (room > 0) content += prefix + snippet.slice(0, room);
     }
     if (content === title) throw unavailable();
-    await ticket.assertCurrent();
     return content;
   }
   /**
    * The same place for a reminder where no other package decides about the windows. In the system prompt it would be gone
    * with the next message, and the provider would have to read everything again instead of taking it from its cache.
-   * Before each request only these few files are looked at: reading all notes again takes a second for some hundred.
    */
   async function keep(
     ctx: ExtensionContext,
@@ -193,20 +222,18 @@ export function transientRecall(
     const n = epoch,
       id = ctx.sessionManager.getSessionId();
     if (!id) return false;
-    const look = async () => {
-      const files = paths.map((path) => stat(join(root, path)));
-      return (await Promise.all(files))
-        .map((f) => [f.ino, f.size, f.mtimeMs].join(" "))
-        .join("\n");
-    };
-    const before = await look();
+    const before = await look(root, paths);
     if (n !== epoch || id !== ctx.sessionManager.getSessionId()) return false;
     const content = async () => {
-      if ((await look()) !== before) throw unavailable();
+      if ((await look(root, paths)) !== before) throw unavailable();
       return text;
     };
-    snapshot = { content, id, time: Date.now(), epoch: n };
+    snapshot = { content, id, paths, time: Date.now(), epoch: n };
     return true;
+  }
+  /** A note that was just replaced must not be brought up any longer in the conversation that corrected it. */
+  function forget(replaced: readonly string[]) {
+    if (snapshot?.paths.some((path) => replaced.includes(path))) clear();
   }
   pi.on("context_with_system", async (ev, ctx) => {
     const s = snapshot;
@@ -257,5 +284,5 @@ export function transientRecall(
       if (snapshot === s && !ctx.signal?.aborted) clear();
     }
   });
-  return { availability, bind, keep, clear, valid };
+  return { availability, bind, keep, clear, forget, valid };
 }

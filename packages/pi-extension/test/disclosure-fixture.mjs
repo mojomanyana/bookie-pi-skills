@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 // Legacy behavior tests establish real human-command consent in their fixture, never private closure state.
 export function modelContext(ctx) {
@@ -54,4 +56,24 @@ export async function labelFixture(vault) {
     }
   }
   await visit(join(vault, "projects"));
+}
+
+/** How often all notes were read since the last question: every such look opens the note of the project once. */
+export function countLooks(t) {
+  const { open } = fs.promises;
+  let looks = 0;
+  fs.promises.open = (path, ...rest) => {
+    if (String(path).endsWith("project.md")) looks++;
+    return open(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.promises.open = open;
+    syncBuiltinESMExports();
+  });
+  return () => {
+    const count = looks;
+    looks = 0;
+    return count;
+  };
 }

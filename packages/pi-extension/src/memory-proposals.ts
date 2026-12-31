@@ -49,7 +49,7 @@ const normalize = (value: string): string =>
     .trim()
     .toLowerCase()
     .replace(/\s+/gu, " ")
-    .replace(/[^a-z0-9 ._/-]/gu, "");
+    .replace(/[^\p{L}\p{M}\p{N} ._/-]/gu, "");
 
 export function reconcileProposalAgainstMatches(
   proposal: Pick<MemoryProposal, "title" | "summary">,

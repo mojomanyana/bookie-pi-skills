@@ -1,6 +1,7 @@
 /* eslint-disable preserve-caught-error -- This disclosure boundary intentionally drops private provider/filesystem causes. */
 import {
   choiceHistoryIds,
+  hasChoiceRecords,
   historyChoice,
   projectChoiceMetadata,
 } from "./choice-answer.js";
@@ -264,17 +265,18 @@ export function guardBookieTool<P extends TSchema, D, S>(
           let checked = 0,
             limited = false,
             end = raw.resultsTruncated ? first + found.length : undefined;
-          const candidates = found.flatMap((hit, index) =>
-            ticket!.allows(hit)
-              ? [
-                  {
-                    hit,
-                    at: first + index,
-                    ref: historyChoice(ticket!, hit),
-                  },
-                ]
-              : [],
-          );
+          const candidates = [];
+          for (const [index, hit] of found.entries()) {
+            if (!ticket.allows(hit)) continue;
+            const ref = historyChoice(ticket, hit);
+            const plain =
+              ref?.kind === "note" && !(await hasChoiceRecords(ticket, ref.id));
+            candidates.push({
+              hit,
+              at: first + index,
+              ref: plain ? undefined : ref,
+            });
+          }
           // A large general search often mostly finds ordinary notes. Check the
           // receipt index once, then spend exact reads only on linked choices.
           const index =

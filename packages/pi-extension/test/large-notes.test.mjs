@@ -21,6 +21,7 @@ import test from "node:test";
 import registerBookie from "../dist/index.js";
 import {
   authorizeDisclosure,
+  countLooks,
   labelFixture,
   modelContext,
 } from "./disclosure-fixture.mjs";
@@ -504,6 +505,42 @@ test("a note that corrects forty others does not read all notes again for each o
     save("Wrong", [...old, "/projects/workspace/activities/none.md"]),
     /exact path of a saved note/u,
   );
+});
+
+test("a search, a read and the open questions do not read all notes again for each hit", async (t) => {
+  const p = await project(t);
+  const first = saved(
+    await p.call("bookie_remember", {
+      title: "First",
+      summary: "Tide 0.",
+      openChoice: "Which tide comes first?",
+    }),
+  );
+  await copies(first, 12, (source, n) =>
+    source.replace("Tide 0.", `Tide ${n}.`),
+  );
+  await p.event("before_agent_start", { prompt: "" });
+  const looks = countLooks(t);
+  const { results } = JSON.parse(
+    await p.call("bookie_search", { query: "tide", limit: 6 }),
+  ).result;
+  assert.equal(results.length, 6);
+  assert.equal(looks(), 1);
+  const { result } = JSON.parse(
+    await p.call("bookie_search", { query: "tide", limit: 20 }),
+  );
+  assert.equal(result.results.length, 13);
+  assert.equal(looks(), 1);
+  await p.call("bookie_read", { selector: "path", value: first });
+  assert.equal(looks(), 1);
+  // The questions, their answers and the list of notes.
+  await p.event("before_agent_start", { prompt: "" });
+  assert.match(JSON.stringify(p.dashboards.at(-1)), /Which tide/u);
+  assert.ok(looks() <= 3);
+  // Before the write, twice for the permission after it, and for the titles.
+  await p.call("bookie_remember", { title: "New", summary: "Flood." });
+  const save = looks();
+  assert.ok(save <= 7, `${save} looks`);
 });
 
 const sections = [

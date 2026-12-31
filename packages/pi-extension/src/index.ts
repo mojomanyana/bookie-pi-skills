@@ -13,6 +13,7 @@ import { createBookieContextFilter, filterSummary } from "./context-filter.js";
 import { registerContextConsumers } from "./context-consumers.js";
 import { registerProducerBridge } from "./producer-bridge.js";
 import { createDisclosureAuthority } from "./disclosure-authority.js";
+import { directorHere } from "./director-here.js";
 import { SEARCH_PAGE } from "./managed-recall.js";
 import {
   checkpointPreparationFailureMessage,
@@ -841,6 +842,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
     }
     if (!ctx.hasUI) return;
     if (checkpointState === undefined) {
+      if (directorHere(pi)) return;
       ctx.ui.notify(
         "No prepared Bookie checkpoint is staged; compaction will continue.",
         "info",
@@ -946,7 +948,9 @@ export default function registerBookie(pi: ExtensionAPI): void {
     contextFilter,
   );
   // A reminder names the paths of its notes, so the tool that reads them comes with it.
-  registerAutoRecall(pi, managed, disclosure, () => offer("bookie_read"));
+  const forgetReplaced = registerAutoRecall(pi, managed, disclosure, () =>
+    offer("bookie_read"),
+  );
   registerSubprojectRecall(pi, managed, disclosure);
   registerAutoDistill(pi, managed, authority, disclosure);
   // Declare everyday Bookie tools from Turn 1 in both Standard and Ambitious modes and the
@@ -975,6 +979,7 @@ export default function registerBookie(pi: ExtensionAPI): void {
             producerBridge.waitForPendingSync,
             save,
           ),
+        forgetReplaced,
       ),
     ),
   );

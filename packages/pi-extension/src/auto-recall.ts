@@ -35,7 +35,7 @@ export function registerAutoRecall(
   managed: ReturnType<typeof createManagedMemory>,
   disclosure: ReturnType<typeof createDisclosureAuthority>,
   offerReader: () => void,
-): void {
+) {
   const transient = transientRecall(pi, managed, disclosure);
   let injectedForSession: string | undefined;
 
@@ -121,4 +121,5 @@ export function registerAutoRecall(
       /* Auto-recall is strictly best-effort and never blocks work. */
     }
   });
+  return transient.forget;
 }

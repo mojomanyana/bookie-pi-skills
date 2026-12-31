@@ -364,6 +364,31 @@ test("a note of the same title is found among many that mention it", async (t) =
   assert.equal(await h.countSavedNotes(), cranes.length);
 });
 
+for (const [longer, title, first, second] of [
+  [
+    "デプロイの手順と担当者",
+    "デプロイの手順",
+    "担当はアナです。",
+    "デプロイは月曜日の朝に行います。",
+  ],
+  [
+    "Порядок выпуска и дежурные",
+    "Порядок выпуска",
+    "Дежурит Анна.",
+    "Выпуск идёт утром в понедельник.",
+  ],
+])
+  test(`a decision with the title ${title} is no duplicate of another note`, async (t) => {
+    const h = await setupBookieProposalHarness(t, { daddyAutoEnabled: true });
+    const note = (title, summary) =>
+      h.propose({ title, summary, kind: "decision", verified: true });
+    assert.equal((await note(longer, first)).details.status, "saved");
+    assert.equal((await note(title, second)).details.status, "saved");
+    assert.equal((await note(title, second)).details.status, "duplicate");
+    assert.equal((await note(title, first)).details.status, "conflict");
+    assert.equal(await h.countSavedNotes(), 2);
+  });
+
 test("a proposal with a key is refused and says what to do instead", async (t) => {
   const harness = await setupBookieProposalHarness(t, {
     daddyAutoEnabled: true,

@@ -9,11 +9,13 @@
 - A project memory may hold 50,000 notes and 512 MiB. Before, Bookie refused it above 2,000 notes or 16 MiB.
 - When a text is too large, the refusal says how large it is, how large it may be and what to do instead.
 - Open questions no longer disappear from the dashboard behind fifty answered ones.
+- Beside Director, a request no longer reads all notes again to check the reminder. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes a few seconds and a save several.
 
 ### Correcting a note
 
-- A new note can replace older ones. The old notes stay on disk and searchable, are marked with the note that holds now, and are no longer brought up by the reminder.
+- A new note can replace older ones. The old notes stay on disk and searchable, are marked with the note that holds now, and are no longer brought up by the reminder, also not in the conversation that corrected them.
 - When a current note already has the same title, the reply to the save says so, so that Pi can correct it.
+- A proposed note with a title in Japanese, Chinese, Cyrillic or another script is no longer dropped as a duplicate of a different note.
 
 ### Passwords and keys
 
@@ -29,7 +31,7 @@
 
 ### Fewer messages
 
-- The automatic review sync says something only when it registered a new result, found an entry it could not read or could not finish. When a file was in use, it first tries once more by itself. When the package Director leads the window, Bookie shows only the two warnings that do not pass by themselves.
+- The automatic review sync says something only when it registered a new result, found an entry it could not read or could not finish. When a file was in use, it first tries once more by itself. When the package Director leads the window, Bookie shows only the two warnings that do not pass by themselves, and no lines about its automatic checkpoint at a compaction.
 - When the list of 1,024 links to results of other packages is full, Bookie makes room by forgetting the oldest links that no note uses. The results themselves stay where they are. Before, new results could not be linked any more.
 - A saved note shows one line in the terminal. Open it to see the whole receipt.
 

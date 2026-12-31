@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 import { Type } from "typebox";
+import { Text } from "@earendil-works/pi-tui";
 import {
   type ExtensionContext,
   defineTool,
@@ -181,6 +182,7 @@ export function rememberTool(
     typeof registerProducerBridge
   >["captureCheckpointResult"],
   installDraftWriter?: (write: DraftWriter) => void,
+  onReplaced?: (paths: readonly string[]) => void,
 ) {
   /** The latest note saved with `replaces` for each text. */
   const corrections = new Map<string, string>();
@@ -546,13 +548,15 @@ export function rememberTool(
       // The same title and summary retry the same record. An edited or suppressed
       // existing record must never be overwritten or confirmed as a match.
       const readExisting = async () => {
+        // A new note has no file yet: that needs no look at all notes.
+        if (!existsSync(resolve(ticket.root, path.slice(1)))) return;
         const found = await inspectConcept(
           ticket.root,
           { path },
           signal ? { signal } : {},
         );
         if (!found.ok) {
-          if (found.reason === "not-found") return false;
+          if (found.reason === "not-found") return;
           throw Error();
         }
         if (
@@ -599,46 +603,51 @@ export function rememberTool(
           throw Error();
         if (loaded.concept.bodyText.trim() !== prepared.preview.bodyText.trim())
           throw Error();
-        return true;
+        return {
+          status: "already saved" as const,
+          sourceHash: found.source.sourceHash,
+        };
       };
       const outcome = await withFileMutationQueue(
         resolve(ticket.root, path.slice(1)),
         async () => {
           await guard();
-          if (await readExisting()) return "already saved";
+          const saved = await readExisting();
+          if (saved) return saved;
           onMutation?.();
           const result = await createCheckpointWithPolicy(
             prepared.publication,
             { assertAuthority: guard, ...(signal ? { signal } : {}) },
           );
           if (!result.ok) {
-            if (
+            const other =
               !result.changedPaths.length &&
               result.diagnostics.some(
                 (d) =>
                   d.code === "MUTATION-TARGET" ||
                   d.code === "MUTATION-CONFLICT",
               ) &&
-              (await readExisting())
-            )
-              return "already saved";
+              (await readExisting());
+            if (other) return other;
             throw Error();
           }
           if (result.redacted) throw Error();
           if ((baseline || delivery) && !(await readExisting())) throw Error();
-          return "saved";
+          return { status: "saved" as const, sourceHash: result.sourceHash };
         },
       );
       await guard();
+      if (replaces.length) onReplaced?.(replaces);
       if (linkToTask) {
         try {
-          const actual = await inspectConcept(
-            ticket.root,
-            { path },
-            { maxContentBytes: 1 },
-          );
-          if (actual.ok && ticket.allows(actual))
-            await linkToTask(path, actual.source.sourceHash);
+          if (
+            ticket.allows({
+              uid,
+              project: ticket.scope.project.path,
+              sensitivity: { classification: "declared", value: "internal" },
+            })
+          )
+            await linkToTask(path, outcome.sourceHash);
         } catch {
           /* The canonical note receipt survives optional task linking. */
         }
@@ -660,7 +669,7 @@ export function rememberTool(
           : undefined;
       if (nextAction) await guard();
       return {
-        status: outcome,
+        status: outcome.status,
         ...(director ? { director } : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
@@ -747,15 +756,7 @@ export function rememberTool(
         expanded || !line
           ? text
           : line + (nextStep ? " An earlier note has the same title." : "");
-      return {
-        render: (width) =>
-          shown
-            .split("\n")
-            .flatMap(
-              (row) => row.match(new RegExp(`.{1,${width}}`, "gu")) ?? [""],
-            ),
-        invalidate() {},
-      };
+      return new Text(shown, 0, 0);
     },
     async execute(callId, offered, signal, _onUpdate, ctx) {
       const given: ProjectNote = offered;

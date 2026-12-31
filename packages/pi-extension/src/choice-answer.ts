@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import {
@@ -135,34 +136,45 @@ async function sourceChoice(
   return { id, title, label, revision: source.sourceHash, ...suggestions };
 }
 
-async function answerRecord(
+/** Most notes have neither an answer nor a classification. That there is no such file needs no look at all notes. */
+async function recordAt(
   access: ChoiceAccess,
-  id: string,
+  path: string,
   signal?: AbortSignal,
 ) {
-  const { answer } = paths(access, id);
+  signal?.throwIfAborted();
+  if (!(await isThere(access, path))) return;
   const record = await inspectConcept(
     access.root,
-    { path: answer },
+    { path },
     signal ? { signal } : {},
   );
   if (!record.ok && record.reason === "not-found") return;
   return record;
+}
+/** Only a file that is surely missing counts as missing. */
+async function isThere(access: ChoiceAccess, path: string) {
+  try {
+    await lstat(resolve(access.root, path.slice(1)));
+  } catch (error) {
+    return !(object(error) && error.code === "ENOENT");
+  }
+  return true;
+}
+export async function hasChoiceRecords(access: ChoiceAccess, id: string) {
+  for (const path of choiceRecords(access, id))
+    if (await isThere(access, path)) return true;
+  return false;
 }
 
-async function classificationRecord(
+const answerRecord = (access: ChoiceAccess, id: string, signal?: AbortSignal) =>
+  recordAt(access, paths(access, id).answer, signal);
+
+const classificationRecord = (
   access: ChoiceAccess,
   id: string,
   signal?: AbortSignal,
-) {
-  const record = await inspectConcept(
-    access.root,
-    { path: paths(access, id).classification },
-    signal ? { signal } : {},
-  );
-  if (!record.ok && record.reason === "not-found") return;
-  return record;
-}
+) => recordAt(access, paths(access, id).classification, signal);
 
 function classificationSections(choice: ChoiceDetail, path: string) {
   return {
