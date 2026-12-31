@@ -9,7 +9,7 @@
 - A project memory may hold 50,000 notes and 512 MiB. Before, Bookie refused it above 2,000 notes or 16 MiB.
 - When a text is too large, the refusal says how large it is, how large it may be and what to do instead.
 - Open questions no longer disappear from the dashboard behind fifty answered ones.
-- Beside Director, a request no longer reads all notes again to check the reminder. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes a few seconds and a save several.
+- Beside Director, a request no longer reads all notes again to check the reminder. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes about two to five seconds and a save eight to twenty.
 
 ### Correcting a note
 
