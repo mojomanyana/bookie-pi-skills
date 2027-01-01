@@ -103,8 +103,10 @@ test("a reply that is made to be slow does not hold up the session, and its link
     "https://a" + ".".repeat(200_000) + "x",
     "https://a" + "!".repeat(200_000) + "x",
   ]) {
-    const began = performance.now();
+    // The time of the processor: a busy computer makes the clock say more.
+    const began = process.threadCpuUsage();
     assert.equal(mentionsDeliveryUrl(text + "\n\n" + guide, guide), true);
-    assert.ok(performance.now() - began < 3_000, text.slice(0, 50));
+    const { user, system } = process.threadCpuUsage(began);
+    assert.ok(user + system < 3_000_000, text.slice(0, 50));
   }
 });

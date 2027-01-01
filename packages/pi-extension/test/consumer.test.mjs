@@ -1095,6 +1095,9 @@ test("producer bodies retain registry currentness during the owner read", async 
     // the consumer must independently reject the returned body on its final check.
     await owner({ ...request, authorize: undefined });
   });
+  // On a busy computer the registration takes longer than Bookie waits for an
+  // owner. The refusal must come from the final check, not from that limit.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   await assert.rejects(
     f.call("bookie_reference_read", {
       registrationId: result.registrationId,
@@ -1102,7 +1105,7 @@ test("producer bodies retain registry currentness during the owner read", async 
     }),
     (error) => {
       assert.doesNotMatch(error.message, /PRIVATE PRODUCER BODY/);
-      assert.match(error.message, /denied|unavailable|withheld/);
+      assert.match(error.message, /denied/);
       return true;
     },
   );
