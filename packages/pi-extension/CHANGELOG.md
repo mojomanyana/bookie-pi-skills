@@ -2,6 +2,8 @@
 
 ## [1.6.0-v4.3]
 
+This version is developed and tested with Pi 1.9.0. Other versions of Pi are not tested.
+
 ### Long notes and large projects
 
 - A note can now hold 400,000 bytes, and Pi reads a long one back in parts. Before, Bookie refused a summary above 2,000 characters, or above 4,000 with evidence.

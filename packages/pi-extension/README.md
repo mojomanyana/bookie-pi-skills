@@ -61,7 +61,7 @@ Cooperating Bookie writers hold `.bookie-write.lock` over revision checks and pu
 
 Request files open nonblocking/no-follow, then must be stable, singly linked regular files. The 8,000,000-byte endpoint is accepted; one extra byte, malformed UTF-8/JSON, FIFO/substitution, directory, symlink or hardlink fails statically. Request abort reasons are not echoed. Failed immediate/staged checkpoint reads release the session slot before returning ([BK-028](https://github.com/mojomanyana/bookie-pi-skills/blob/main/docs/planning/evidence/BK-028.md)).
 
-The public MIT-licensed package `pi-bookie` installs its matching `pi-bookie-core` dependency automatically. Install it with `pi install npm:pi-bookie`.
+The public MIT-licensed package `pi-bookie` installs its matching `pi-bookie-core` dependency automatically. Install it with `pi install npm:pi-bookie`. It is made for Pi 1.9.0; other versions of Pi are not tested.
 
 From a built repository checkout, load the package temporarily with:
 
@@ -75,7 +75,7 @@ Or install the local package path:
 pi install ./packages/pi-extension
 ```
 
-Both the root Git manifest and local subpackage load `src/index.ts` through Pi's TypeScript loader, which maps Pi imports to the actual host (including its mutation queue). The archive ships only the standalone checkpoint metadata helper and its declaration under `dist/`. Loading a compiled entry from a development build can bypass host mapping. Pi packages are `*` host peers, never production dependencies; the development/typecheck baseline remains Pi 0.85.1, not the globally installed 1.4.0 API.
+Both the root Git manifest and local subpackage load `src/index.ts` through Pi's TypeScript loader, which maps Pi imports to the actual host (including its mutation queue). The archive ships only the standalone checkpoint metadata helper and its declaration under `dist/`. Loading a compiled entry from a development build can bypass host mapping. Pi packages are `*` host peers, as Pi asks of its packages, never production dependencies. This version is developed and tested with Pi 1.9.0.
 
 Git `prepare` builds core JavaScript, declarations and schema assets only; Pi loads the extension TypeScript itself. This works with production installs that suppress host peer installation (`npm install --omit=dev --legacy-peer-deps`). Development builds still compile/typecheck the complete extension and retain `dist` declarations. Clean relocated root/local installation and independent real-host-loader create/amend/checkpoint interlocks are default tests. See [BK-026 evidence](https://github.com/mojomanyana/bookie-pi-skills/blob/main/docs/planning/evidence/BK-026.md).
 
