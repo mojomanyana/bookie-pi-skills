@@ -14,7 +14,7 @@ import type {
   createCaptureAuthority,
   ReferenceCaptureGrant,
 } from "./capture-authority.js";
-import { directorHere } from "./director-here.js";
+import { directorHere, tellUser } from "./director-here.js";
 import { readEcosystemConfig } from "./ecosystem-config.js";
 const EVENT = "pi-daddy:operation-artifacts:v1",
   READY = "pi-daddy:operation-artifact-ready:v1";
@@ -460,7 +460,9 @@ export function registerProducerBridge(
         saidFull ||= full;
         saidBroken ||= led && !full;
         try {
-          ctx.ui.notify(
+          tellUser(
+            pi,
+            ctx,
             full
               ? error.message
               : "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.",
@@ -535,7 +537,9 @@ export function registerProducerBridge(
         return;
       }
       try {
-        ctx.ui.notify(
+        tellUser(
+          pi,
+          ctx,
           "Bookie reference capture incomplete; use /bookie-capture sync to retry without dispatch.",
           "warning",
         );

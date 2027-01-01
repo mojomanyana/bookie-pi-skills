@@ -39,6 +39,7 @@ import {
   readArchiveMemory,
 } from "./task-archive-memory.js";
 import { attestTaskEnrollment, taskEnrollment } from "./managed-vault.js";
+import { tellUser } from "./director-here.js";
 import { refreshDispatchProjection } from "./task-history-replay.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import {
@@ -213,7 +214,7 @@ export function registerTaskHistory(
   }
   const warn = (ctx: ExtensionContext, message: string) => {
     try {
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      if (ctx.hasUI) tellUser(pi, ctx, message, "warning");
     } catch {
       /* Detached UI. */
     }

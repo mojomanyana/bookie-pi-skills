@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import {
   readRecallState,
 } from "pi-bookie-core";
 import registerBookie from "../dist/index.js";
-import { labelFixture } from "./disclosure-fixture.mjs";
+import { directorAnswer, labelFixture } from "./disclosure-fixture.mjs";
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), "bookie-producer-")),
     vault = join(dir, "vault");
@@ -150,10 +150,11 @@ async function automatic(f) {
   await new Promise((resolve) => setTimeout(resolve, 50));
   return f.notices.filter((line) => !/^Bookie producer sync/u.test(line));
 }
-const director = (f, leads) =>
-  f.events.set("principal:director:v1", ({ reply }) =>
-    reply({ version: 1, leads }),
-  );
+function director(f, leads, tell) {
+  const { said, ask } = directorAnswer({ leads, ...(tell ? { tell } : {}) });
+  f.events.set("principal:director:v1", ask);
+  return said;
+}
 test("the automatic sync speaks of new results and of what is missing, and says nothing when there was nothing new", async (t) => {
   const f = await setup(t);
   assert.match((await automatic(f)).join(), /complete: 2 registered/u);
@@ -166,7 +167,7 @@ test("the automatic sync speaks of new results and of what is missing, and says 
 });
 test("when Director leads the window, the automatic sync works without a word", async (t) => {
   const f = await setup(t);
-  director(f, () => true);
+  const said = director(f, () => true);
   assert.deepEqual(await automatic(f), []);
   assert.equal((await readRecallState(f.vault)).state.registrations.length, 2);
   f.page.issues = 1;
@@ -174,6 +175,7 @@ test("when Director leads the window, the automatic sync works without a word", 
   f.setFail(true);
   assert.deepEqual(await automatic(f), [], "Daddy answers next time");
   assert.deepEqual(await automatic(f), [], "or later");
+  assert.deepEqual(said, [], "nor through Director");
   f.setFail(false);
   f.page.issues = "damaged";
   // Director stays out of this window, or its answer fails: Bookie speaks for itself again.
@@ -183,16 +185,71 @@ test("when Director leads the window, the automatic sync works without a word", 
       throw Error("broken");
     },
   ]) {
-    director(f, leads);
+    const said = director(f, leads);
     assert.match((await automatic(f)).join(), /could not finish/u);
+    assert.deepEqual(said, []);
   }
 });
-test("beside Director a list that is damaged is told once, for it does not get better by itself", async (t) => {
+test("beside Director a list that is damaged is told once, and by Director, for it does not get better by itself", async (t) => {
   const f = await setup(t);
-  director(f, () => true);
+  const said = director(f, () => true);
   writeFileSync(join(f.vault, RECALL_STATE_FILE), "{ this is no list");
-  assert.match((await automatic(f)).join(), /could not finish/u);
   assert.deepEqual(await automatic(f), []);
+  assert.deepEqual(await automatic(f), []);
+  assert.equal(said.length, 1);
+  assert.match(said[0][0], /could not finish automatic review sync/u);
+  assert.equal(said[0][1], "warning");
+});
+test("what Director does not take over, Bookie says itself, once", async (t) => {
+  for (const tell of [
+    () => false,
+    () => {
+      throw Error("broken");
+    },
+    "an earlier Director",
+  ]) {
+    const f = await setup(t);
+    director(f, () => true, tell);
+    writeFileSync(join(f.vault, RECALL_STATE_FILE), "{ this is no list");
+    const lines = await automatic(f);
+    assert.equal(lines.length, 1, lines.join());
+    assert.match(lines[0], /could not finish/u);
+    assert.deepEqual(await automatic(f), []);
+  }
+});
+test("a result that could not be linked while the sync was switched off goes through Director too", async (t) => {
+  const f = await setup(t);
+  const profile = process.env.PI_CODING_AGENT_DIR;
+  const daddy = "pi-daddy:operation-artifacts:v1";
+  const answer = f.events.get(daddy);
+  const settings = (autoSyncReviews) => {
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(
+      join(profile, "ecosystem.json"),
+      JSON.stringify({ bookie: { autoSyncReviews } }),
+    );
+  };
+  const hint = async () => {
+    settings(true);
+    f.notices.length = 0;
+    f.events.set(daddy, (r) => {
+      settings(false);
+      answer({ ...r, reply: (v) => r.reply({ ...v, ok: false }) });
+    });
+    f.events.get("pi-daddy:operation-artifact-ready:v1")({
+      version: 1,
+      reference: {
+        owner: { sessionId: "owner", cwd: f.ctx.cwd },
+        operationId: "role:one",
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return f.notices.join();
+  };
+  assert.match(await hint(), /reference capture incomplete/u);
+  const said = director(f, () => true);
+  assert.equal(await hint(), "");
+  assert.match(said.join(), /reference capture incomplete/u);
 });
 test("failed mid-page registration retries from a fresh scan without skipping the missing record", async (t) => {
   const f = await setup(t);
@@ -285,13 +342,17 @@ test("after 1024 results the next one is still registered; only when notes name 
   assert.equal(f.notices.length, 1, f.notices.join("\n"));
   assert.match(f.notices[0], /1024 links .* new notes cannot link/u);
 });
-test("new notes cannot link to new results: the user hears that also when Director leads", async (t) => {
+test("new notes cannot link to new results: Director tells the user when it leads, once", async (t) => {
   const f = await setup(t);
   const { fill, name } = await earlierResults(f);
   await name();
   await fill();
-  director(f, () => true);
-  assert.match((await automatic(f)).join(), /1024 links .* new notes cannot/u);
+  const said = director(f, () => true);
+  assert.deepEqual(await automatic(f), []);
+  assert.deepEqual(await automatic(f), []);
+  assert.equal(said.length, 1);
+  assert.match(said[0][0], /1024 links .* new notes cannot/u);
+  assert.equal(said[0][1], "warning");
 });
 test("absent optional producer leaves Bookie records intact and reports unavailable", async (t) => {
   const f = await setup(t);

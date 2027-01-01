@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import registerBookie from "../dist/index.js";
 import { registerDeliveryHandoff } from "../dist/delivery-handoff.js";
-import { modelContext } from "./disclosure-fixture.mjs";
+import { directorAnswer, modelContext } from "./disclosure-fixture.mjs";
 
 const guide = "https://web.dev/learn/css";
 const explicit = {
@@ -121,17 +121,26 @@ async function simulatedRun() {
 }
 
 test("an uncertain explicit save leaves one attempted write when Scout also observed the same link", async () => {
-  const h = await simulatedRun();
-  await h.scout([guide]);
-  await h.stage({
-    save: async (note) => {
-      h.writes.push(note);
-      throw Error("Writer may already have published the Activity.");
-    },
-  });
-  await h.finish(guide);
-  assert.deepEqual(h.writes, [explicit]);
-  assert.equal(h.warnings.length, 1);
+  for (const led of [false, true]) {
+    const h = await simulatedRun();
+    const { said, ask } = directorAnswer();
+    if (led) h.pi.events.on("principal:director:v1", ask);
+    await h.scout([guide]);
+    await h.stage({
+      save: async (note) => {
+        h.writes.push(note);
+        throw Error("Writer may already have published the Activity.");
+      },
+    });
+    await h.finish(guide);
+    assert.deepEqual(h.writes, [explicit]);
+    // Director tells the user where it leads.
+    const text = /could not confirm saving the shared resource/u;
+    const lines = led ? said.map(([line]) => line) : h.warnings;
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], text);
+    assert.equal(h.warnings.length + said.length, 1);
+  }
 });
 
 const others = Array.from(

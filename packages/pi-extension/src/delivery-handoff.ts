@@ -6,6 +6,7 @@ import type { ProjectNote } from "./remember.js";
 import { markedOpenChoice } from "./open-choice.js";
 import { linksIn } from "./delivery-url.js";
 import { scoutDeliveryUrls } from "./scout-delivery.js";
+import { tellUser } from "./director-here.js";
 
 interface MemoryScope {
   // Async delivery saves consume completion only, never expose an early read-back receipt.
@@ -164,7 +165,9 @@ export function registerDeliveryHandoff(
           );
         } catch {
           if (!active.controller.signal.aborted)
-            ctx.ui.notify(
+            tellUser(
+              pi,
+              ctx,
               "Bookie could not confirm saving the shared resource for the next session.",
               "warning",
             );

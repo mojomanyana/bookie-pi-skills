@@ -32,7 +32,7 @@
 
 ### Fewer messages
 
-- The automatic review sync says something only when it registered a new result, found an entry it could not read or could not finish. When a file was in use, it first tries once more by itself. When the package Director leads the window, Bookie shows only the two warnings that do not pass by themselves, and no lines about its automatic checkpoint at a compaction.
+- The automatic review sync says something only when it registered a new result, found an entry it could not read or could not finish. When a file was in use, it first tries once more by itself. When the package Director leads the window, Bookie shows nothing by itself: what you have to know, such as the two warnings that do not pass by themselves, Director tells you, once. Lines about the automatic checkpoint at a compaction are left out.
 - When the list of 1,024 links to results of other packages is full, Bookie makes room by forgetting the oldest links that no note uses. The results themselves stay where they are. Before, new results could not be linked any more.
 - A saved note shows one line in the terminal. Open it to see the whole receipt.
 

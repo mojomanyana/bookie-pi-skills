@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import bookie from "../dist/index.js";
-import { modelContext } from "./disclosure-fixture.mjs";
+import { directorAnswer, modelContext } from "./disclosure-fixture.mjs";
 
 function host(cwd) {
   const events = new EventEmitter(),
@@ -447,6 +447,26 @@ test("a changed child control file withdraws content on the next model request",
     join(ledger, "withdrawn"),
   );
   assert.doesNotMatch(dump(await root.show([read])), /blue room/);
+});
+test("where Director leads, it tells the user that nothing came from the subproject", async (t) => {
+  for (const [change, text] of [
+    [
+      (raw) => raw.replace("sensitivity: internal", "sensitivity: private"),
+      /no eligible excerpts/u,
+    ],
+    [() => "broken", /kept subproject history separate/u],
+  ]) {
+    const { root, ledger, file, source } = await setup(t);
+    const doc = join(ledger, "vault", source);
+    await writeFile(doc, change(await readFile(doc, "utf8")));
+    const { said, ask } = directorAnswer();
+    root.events.on("principal:director:v1", ask);
+    const read = await root.read(file);
+    assert.deepEqual(await root.show([read]), [read]);
+    assert.deepEqual(root.notes, []);
+    assert.equal(said.length, 1);
+    assert.match(said[0][0], text);
+  }
 });
 test("no session text remains appended after the agent ends", async (t) => {
   const { root, file } = await setup(t);

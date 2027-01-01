@@ -15,6 +15,7 @@ import {
 } from "./disclosure-authority.js";
 import type { createManagedMemory } from "./managed-memory.js";
 import { nestedBinding } from "./managed-vault.js";
+import { tellUser } from "./director-here.js";
 import { loadEcosystemConfig } from "./ecosystem-config.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
 
@@ -417,7 +418,9 @@ export function registerSubprojectRecall(
         check();
         if (!content) {
           armed = false;
-          ctx.ui.notify(
+          tellUser(
+            pi,
+            ctx,
             "Bookie found no eligible excerpts in the selected subproject.",
             "info",
           );
@@ -466,7 +469,9 @@ export function registerSubprojectRecall(
         grant = undefined;
         clear();
         try {
-          ctx.ui.notify(
+          tellUser(
+            pi,
+            ctx,
             "Bookie kept subproject history separate. Access changed or recall could not be verified.",
             "warning",
           );

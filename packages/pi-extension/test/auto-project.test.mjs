@@ -20,7 +20,11 @@ import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { captureTaskFiles, openTaskHistory } from "pi-bookie-core";
 import registerBookie from "../dist/index.js";
-import { countLooks, modelContext } from "./disclosure-fixture.mjs";
+import {
+  countLooks,
+  directorAnswer,
+  modelContext,
+} from "./disclosure-fixture.mjs";
 
 const channel = "pi-daddy:request-project-memory-owner-v1";
 
@@ -556,6 +560,8 @@ test("native edits capture an opted-in new source file before and after, and opt
     await h.event("tool_call", changes("optional", "secret.txt")),
     undefined,
   );
+  const noted = [];
+  h.ctx.ui.notify = (text) => noted.push(text);
   await h.commands.get("bookie-task").handler("protection", cmd);
   const stopped = await h.event(
     "tool_call",
@@ -563,6 +569,15 @@ test("native edits capture an opted-in new source file before and after, and opt
   );
   assert.equal(stopped.block, true);
   assert.match(stopped.reason, /text files of at most 1 MiB/u);
+  const incomplete = /incomplete before\/after file history/u;
+  assert.match(noted.join(), incomplete);
+  // Where Director leads, it says so.
+  const { said, ask } = directorAnswer();
+  h.events.on("principal:director:v1", ask);
+  noted.length = 0;
+  await h.event("tool_call", changes("protected-2", "secret.txt"));
+  assert.deepEqual(noted, []);
+  assert.match(said.join(), incomplete);
   assert.equal(
     await h.event("tool_call", changes("unrelated", "report.md")),
     undefined,

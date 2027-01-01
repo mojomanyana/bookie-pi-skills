@@ -58,6 +58,18 @@ export async function labelFixture(vault) {
   await visit(join(vault, "projects"));
 }
 
+/** What Director answers to the other packages. `said` holds the lines it took over, as often as they came. */
+export function directorAnswer(own = {}) {
+  const said = [];
+  const answer = {
+    version: 1,
+    leads: () => true,
+    tell: (text, level) => said.push([text, level]) > 0,
+    ...own,
+  };
+  return { said, ask: ({ reply }) => reply(answer) };
+}
+
 /** How often all notes were read since the last question: every such look opens the note of the project once. */
 export function countLooks(t) {
   const { open } = fs.promises;
