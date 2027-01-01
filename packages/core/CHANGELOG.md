@@ -14,6 +14,7 @@
 ### Corrected notes
 
 - A note can name the notes it replaces in `bookie.replaces`. Search, recall, suggestions and exact reads report `replacedBy` for the older ones. `searchVault` and `recallVault` leave them out with `currentOnly`, and the reminder never shows them.
+- Only a note that the caller may see replaces another. For this `searchVault` also takes `include`, like `recallVault`.
 
 ### Passwords and keys
 
@@ -22,6 +23,7 @@
 
 ### Reminder index
 
+- `queryVaultFts` answers the same whoever searched with this index file before. Callers with different `allowedSensitivities` can share one file, but each change between them reads the notes of the other classes again.
 - The index reads whole notes and considers up to 200 different words of a query. It has tables of its own in the same file. Those of earlier versions stay for the way back; only the old text of changed and deleted notes is removed from them.
 
 ### Task history and links

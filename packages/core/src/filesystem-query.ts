@@ -423,9 +423,11 @@ export async function searchVault(
   const limits = queryLimits(options);
   const end = limits.offset + limits.maxResults;
   const filters = validateSearchRequest(request);
+  if (options.include !== undefined && typeof options.include !== "function")
+    throw new TypeError("search include must be a function");
   throwIfAborted(options.signal);
   let pending: PendingHit[] = [];
-  const later = laterNotes();
+  const later = laterNotes(options.include);
   let matchedCount = 0;
 
   const scan = await scanVaultForQuery({
@@ -438,6 +440,14 @@ export async function searchVault(
       const titleIndex = concept.title.indexOf(request.query);
       const bodyIndex = concept.bodyText.indexOf(request.query);
       if (titleIndex === -1 && bodyIndex === -1) return;
+      if (
+        options.include &&
+        !options.include({
+          source: sourceFor(concept),
+          ...signalsFor(concept),
+        })
+      )
+        return;
       matchedCount += 1;
       const last = pending.at(-1);
       if (

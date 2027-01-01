@@ -243,7 +243,10 @@ function addExcerpts(
       tokenize = 'porter unicode61'
     );
   `);
-  const body = db.prepare("SELECT body FROM note_fts WHERE rowid = ?");
+  // With its path, because another session may have put another note in this row meanwhile.
+  const body = db.prepare(
+    "SELECT body FROM note_fts WHERE rowid = ? AND path = ?",
+  );
   const add = db.prepare("INSERT INTO temp.part (note, text) VALUES (?, ?)");
   const best = db.prepare(
     `SELECT snippet(part, 1, '', '', '…', 28) AS snippet
@@ -251,7 +254,7 @@ function addExcerpts(
   );
   const any = words.map((word) => `"${word}"*`).join(" OR ");
   for (const row of rows) {
-    const text = String(body.all(row.id)[0]?.body ?? "");
+    const text = String(body.all(row.id, row.path)[0]?.body ?? "");
     const parts = text.match(PARTS) ?? [];
     for (const [n, part] of parts.entries())
       add.run(
@@ -263,6 +266,19 @@ function addExcerpts(
       best.all(any, row.id)[0]?.snippet ?? /^[\s\S]{0,220}/u.exec(text)?.[0];
   }
   db.exec("ROLLBACK");
+}
+
+/** All at once, because each look for a path reads all texts. */
+function forgetIn(
+  db: SqliteDb,
+  tables: readonly string[],
+  paths: readonly string[],
+): void {
+  if (paths.length === 0) return;
+  for (const table of tables)
+    db.prepare(
+      `DELETE FROM ${table} WHERE path IN (SELECT value FROM json_each(?))`,
+    ).run(JSON.stringify(paths));
 }
 
 /** The old text of a note that has been changed or deleted since does not stay in the tables of an earlier version. */
@@ -281,18 +297,15 @@ function forgetInEarlierTables(
     .all()
     .filter((row) => times.get(String(row.path)) !== Number(row.mtime_ms))
     .map((row) => String(row.path));
-  if (old.length === 0) return;
-  // All at once, because each look for a path reads all texts.
-  for (const table of ["doc_fts", "doc_meta"])
-    db.prepare(
-      `DELETE FROM ${table} WHERE path IN (SELECT value FROM json_each(?))`,
-    ).run(JSON.stringify(old));
+  forgetIn(db, ["doc_fts", "doc_meta"], old);
 }
 
 /**
  * Rebuildable local SQLite FTS5 index over a canonical OKF Markdown vault.
  * Uses Node 24's built-in `node:sqlite` (zero native npm dependencies, zero daemon).
  * Enforces fail-closed sensitivity filtering and secret detection before indexing/returning.
+ * The index holds only what its last caller may see, so a search answers like one with a new index. Callers with
+ * different `allowedSensitivities` may share a file, but each change of them reads the notes of the other classes again.
  */
 export async function queryVaultFts(
   vaultDir: string,
@@ -348,10 +361,16 @@ export async function queryVaultFts(
     try {
       // Read only now, because until here another session may have put the same notes in.
       const existing = new Map<string, number>();
+      // What an earlier caller might see and this one may not goes first: such a note must neither replace one that this
+      // caller may see, nor count when words and notes are ranked.
+      const hidden: string[] = [];
       for (const row of db
-        .prepare("SELECT path, mtime_ms FROM note_meta")
+        .prepare("SELECT path, mtime_ms, sensitivity FROM note_meta")
         .all())
-        existing.set(String(row.path), Number(row.mtime_ms));
+        if (allowed.has(String(row.sensitivity)))
+          existing.set(String(row.path), Number(row.mtime_ms));
+        else hidden.push(String(row.path));
+      forgetIn(db, ["note_fts", "note_meta"], hidden);
       for (const full of files) {
         const rel = relative(vaultDir, full).replace(/\\/g, "/");
         let st;
@@ -410,9 +429,10 @@ export async function queryVaultFts(
     const allowedList = [...allowed];
     if (allowedList.length === 0) return [];
     const placeholders = allowedList.map(() => "?").join(",");
-    // A note that a later one replaces stays findable, but takes no place here.
-    const current =
-      "m.path NOT IN (SELECT r.value FROM note_meta later, json_each(later.replaces) r)";
+    // A note that a later one replaces stays findable, but takes no place here. Another session may have put notes in
+    // again that only its caller may see, so the later one has to be visible as well.
+    const current = `m.path NOT IN (SELECT r.value FROM note_meta later, json_each(later.replaces) r
+                    WHERE later.sensitivity IN (${placeholders}))`;
 
     const words = extractKeywords(query);
     let keywords = words;
@@ -440,10 +460,10 @@ export async function queryVaultFts(
            FROM note_fts f
            JOIN note_meta m ON m.path = f.path
            WHERE note_fts MATCH ? AND m.sensitivity IN (${placeholders}) AND ${current}
-           ORDER BY rank ASC, m.mtime_ms DESC
+           ORDER BY rank ASC, m.mtime_ms DESC, m.path
            LIMIT ?`,
         )
-        .all(expr, ...allowedList, capped);
+        .all(expr, ...allowedList, ...allowedList, capped);
 
     let rows: Record<string, unknown>[] = [];
     if (keywords.length === 0) {
@@ -452,9 +472,9 @@ export async function queryVaultFts(
           `SELECT m.path, m.title, m.mtime_ms, substr(f.body, 1, 220) AS snippet, 0 AS rank
            FROM note_meta m JOIN note_fts f ON f.path = m.path
            WHERE m.sensitivity IN (${placeholders}) AND ${current}
-           ORDER BY m.mtime_ms DESC LIMIT ?`,
+           ORDER BY m.mtime_ms DESC, m.path LIMIT ?`,
         )
-        .all(...allowedList, capped);
+        .all(...allowedList, ...allowedList, capped);
     } else {
       // Prefer strict AND on filtered keywords first; fall back to OR only when AND returns 0.
       const andExpr = keywords.map((t) => `"${t}"*`).join(" AND ");

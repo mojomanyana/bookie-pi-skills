@@ -51,6 +51,7 @@ export async function dashboardOpenChoices(
     },
     {
       currentOnly: true,
+      include: access.allows,
       // Answered questions are among them, so an open one can stand behind the first fifty.
       maxResults: 50_000,
       maxTotalTextBytes: 1_048_576,
@@ -72,7 +73,7 @@ export async function dashboardOpenChoices(
   let bytes = 0;
   for (const hit of scan.results) {
     checkDashboardAbort(signal);
-    if (!access.allows(hit) || posix.dirname(hit.source.path) !== dir) continue;
+    if (posix.dirname(hit.source.path) !== dir) continue;
     const digest = /^note-([a-f0-9]{32})\.md$/u.exec(
       posix.basename(hit.source.path),
     )?.[1];

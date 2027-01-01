@@ -211,6 +211,64 @@ test("search strips cross-project/global diagnostics and undeclared metadata; va
   await assert.rejects(f.read(), /withheld/);
 });
 
+test("a search and a read name the note that replaces another only when its class is allowed", async (t) => {
+  const f = await setup(t);
+  const manifest = join(f.vault, "bookie.yaml");
+  await writeFile(
+    manifest,
+    (await readFile(manifest, "utf8")).replace(
+      "      - public\n",
+      "      - public\n      - internal\n",
+    ),
+  );
+  const old = "/projects/fixture/tasks/task.md";
+  const put = async (name, uid, sensitivity, replaces) => {
+    const path = `/projects/fixture/tasks/${name}.md`;
+    const [, head, ...body] = (
+      await readFile(join(f.vault, old.slice(1)), "utf8")
+    ).split("\n");
+    const value = JSON.parse(head);
+    value.title = `Fixture task ${name}`;
+    Object.assign(value.bookie, { uid, sensitivity, replaces });
+    await writeFile(
+      join(f.vault, path.slice(1)),
+      ["---", JSON.stringify(value), ...body].join("\n"),
+    );
+    return path;
+  };
+  const draft = await put("draft", "TSK-00000000000000000000000401", "public");
+  const final = await put("final", "TSK-00000000000000000000000402", "public", [
+    draft,
+  ]);
+  await put("embargo", "TSK-00000000000000000000000403", "internal", [old]);
+  await f.grant(); // the first class: public
+  const ask = (tool, params) =>
+    f.tools
+      .get(tool)
+      .execute(
+        "ask",
+        { vault: f.vault, ...params },
+        undefined,
+        undefined,
+        f.ctx,
+      );
+  const search = await ask("bookie_search", { query: "Fixture task" });
+  assert.deepEqual(
+    JSON.parse(search.content[0].text).result.results.map((hit) => [
+      hit.source.path,
+      hit.replacedBy,
+    ]),
+    [
+      [draft, final],
+      [final, undefined],
+      [old, undefined],
+    ],
+  );
+  const read = await ask("bookie_read", { selector: "path", value: old });
+  for (const answer of [search, read])
+    assert.doesNotMatch(JSON.stringify(answer), /embargo/u);
+});
+
 test("revoked disclosure after a successful mutation preserves local outcome and warns against blind retry", async (t) => {
   const f = await setup(t);
   await f.grant();

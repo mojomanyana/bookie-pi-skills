@@ -33,12 +33,6 @@ export interface RecallVaultOptions extends SearchVaultOptions {
   readonly onEmptySource?: (
     current: (signal?: AbortSignal) => Promise<boolean>,
   ) => void;
-  /** Host-owned visibility predicate, applied before counting or top-K selection. */
-  readonly include?: (
-    record: FilesystemConceptSignals & {
-      readonly source: FilesystemConceptSource;
-    },
-  ) => boolean;
 }
 
 export interface FilesystemRecallHit extends Omit<
@@ -97,6 +91,12 @@ export interface FilesystemQueryOptions {
 export interface SearchVaultOptions extends FilesystemQueryOptions {
   /** Leave out notes that a later one replaces, before counting and top-K selection. */
   readonly currentOnly?: boolean;
+  /** Host-owned visibility predicate, applied before counting or top-K selection. A note that it refuses replaces none either. */
+  readonly include?: (
+    record: FilesystemConceptSignals & {
+      readonly source: FilesystemConceptSource;
+    },
+  ) => boolean;
   /** Leave out this many hits of the same order: the ones that earlier pages showed. */
   readonly offset?: number;
   readonly maxResults?: number;
@@ -132,7 +132,7 @@ export interface FilesystemConceptSignals {
   };
   readonly verification: "present" | "absent";
   readonly staleAfter: string | null;
-  /** The later note that replaces this one. Reported by recallVault, suggestVault and inspectConcept only. */
+  /** The later note that replaces this one. A search with `include` names only one that passes it. */
   readonly replacedBy?: string;
   readonly untrusted: true;
 }

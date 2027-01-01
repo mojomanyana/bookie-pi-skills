@@ -14,6 +14,7 @@
 ### Correcting a note
 
 - A new note can replace older ones. The old notes stay on disk and searchable, are marked with the note that holds now, and are no longer brought up by the reminder, also not in the conversation that corrected them.
+- In a vault that you selected with `/bookie-context`, the later note is named only when its class is allowed.
 - When a current note already has the same title, the reply to the save says so, so that Pi can correct it.
 - A proposed note with a title in Japanese, Chinese, Cyrillic or another script is no longer dropped as a duplicate of a different note.
 

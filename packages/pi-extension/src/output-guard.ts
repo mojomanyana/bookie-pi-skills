@@ -9,7 +9,7 @@ import { legacyDeliveryStatus } from "./checkpoint-evidence.js";
 import { CHOICE_INTERPRETATION } from "./memory-guidance.js";
 import {
   DEFAULT_MAX_CONCEPT_BYTES,
-  inspectConcept,
+  inspectConcepts,
   loadConcept,
   MAX_CHECKPOINT_PREVIEW_BYTES,
   MAX_CONTEXT_TEXT_BYTES,
@@ -55,6 +55,28 @@ export function retainToolPayload<T extends object>(
 }
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
+/** Names the later note of these only when the model may see it as well. */
+async function nameLater(
+  ticket: { root: string; allows(value: unknown): boolean },
+  notes: readonly Record<string, unknown>[],
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>[]> {
+  const later = new Set(
+    notes.flatMap(({ replacedBy }) =>
+      typeof replacedBy === "string" ? [replacedBy] : [],
+    ),
+  );
+  if (later.size === 0) return [...notes];
+  const found = await inspectConcepts(ticket.root, later, {
+    maxContentBytes: 1,
+    ...(signal ? { signal } : {}),
+  });
+  return notes.map(({ replacedBy, ...note }) =>
+    typeof replacedBy === "string" && ticket.allows(found?.get(replacedBy))
+      ? { ...note, replacedBy }
+      : note,
+  );
+}
 type BookieToolName =
   | "bookie_read"
   | "bookie_search"
@@ -198,8 +220,9 @@ export function guardBookieTool<P extends TSchema, D, S>(
         let shorter: ((shown: number) => object) | undefined;
         if (tool.name === "bookie_read") {
           if (!ticket.allows(raw)) throw Error(DISCLOSURE_WITHHELD);
+          const [note] = await nameLater(ticket, [raw], signal);
           filtered = Object.fromEntries(
-            Object.entries(raw).filter(
+            Object.entries(note!).filter(
               ([key]) =>
                 ![
                   "diagnostics",
@@ -208,15 +231,6 @@ export function guardBookieTool<P extends TSchema, D, S>(
                 ].includes(key),
             ),
           );
-          if (typeof raw.replacedBy === "string") {
-            // Name the later note only when the model may see it as well.
-            const later = await inspectConcept(
-              ticket.root,
-              { path: raw.replacedBy },
-              { maxContentBytes: 1, ...(signal ? { signal } : {}) },
-            );
-            if (!later.ok || !ticket.allows(later)) delete filtered.replacedBy;
-          }
           if (
             raw.type === "Activity" &&
             raw.handling === "ordinary" &&
@@ -256,9 +270,11 @@ export function guardBookieTool<P extends TSchema, D, S>(
             Object.assign(filtered, await projectChoiceMetadata(ticket, ref));
           }
         } else if (tool.name === "bookie_search") {
-          const found: Record<string, unknown>[] = Array.isArray(raw.results)
+          let found: Record<string, unknown>[] = Array.isArray(raw.results)
             ? raw.results
             : [];
+          // A managed search has looked only at what the model may see.
+          if (!managedSearch) found = await nameLater(ticket, found, signal);
           const first = object(values) ? Number(values.offset ?? 0) : 0;
           // Each hit with its place in the whole list, so that the next page can begin behind the last one shown.
           const results: { hit: Record<string, unknown>; at: number }[] = [];

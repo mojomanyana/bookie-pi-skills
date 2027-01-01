@@ -432,6 +432,20 @@ test("lookups and exact reads name the later note that replaces a note; the text
     newest,
     other,
   ]);
+  const exact = { query: "The limit" };
+  // For somebody who may not see the newest note, the one before it holds.
+  for (const look of [
+    (extra) => searchVault(root, exact, extra),
+    (extra) => recallVault(root, terms, extra),
+  ]) {
+    const result = await look({
+      currentOnly: true,
+      include: ({ source }) => source.path !== newest,
+    });
+    assert.deepEqual(paths(result).sort(), [later, other].sort());
+    assert.equal(result.matchedCount, 2);
+    assert.ok(!JSON.stringify(result).includes(newest));
+  }
   const found = await searchVault(root, { query: "The limit" }, options);
   assert.deepEqual(paths(found), [other, newest]);
   assert.equal(found.matchedCount, 2);
