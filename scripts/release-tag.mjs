@@ -15,10 +15,12 @@ function stop(why) {
 }
 
 const [tag, ...files] = process.argv.slice(2);
-if (!tag || !files.length) stop("say the tag and every package.json that is published.");
+if (!tag || !files.length)
+  stop("say the tag and every package.json that is published.");
 for (const file of files) {
   const { name, version } = JSON.parse(readFileSync(file, "utf8"));
-  if (tag !== `v${version}`) stop(`the tag is ${tag}, but ${name} in ${file} is ${version}.`);
+  if (tag !== `v${version}`)
+    stop(`the tag is ${tag}, but ${name} in ${file} is ${version}.`);
 }
 if (/^v\d+\.\d+\.\d+$/.test(tag)) console.log("latest");
 else if (/^v\d+\.\d+\.\d+-v4\.\d+$/.test(tag)) console.log("principal-v4");
