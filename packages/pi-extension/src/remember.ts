@@ -1,9 +1,11 @@
 import { notifyWork, type DraftWriter } from "./follow-up.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 import { Type } from "typebox";
+import { Text } from "@earendil-works/pi-tui";
 import {
   type ExtensionContext,
   defineTool,
@@ -13,24 +15,36 @@ import {
   containsDetectedSecret,
   createCheckpointWithPolicy,
   inspectConcept,
+  inspectConcepts,
   loadConcept,
+  MAX_CHECKPOINT_PREVIEW_BYTES,
+  suggestVault,
 } from "pi-bookie-core";
 import { prepareManagedActivity } from "./managed-activity.js";
 import type { createManagedMemory } from "./managed-memory.js";
-import type { createDisclosureAuthority } from "./disclosure-authority.js";
+import {
+  checkOnce,
+  type createDisclosureAuthority,
+  type SharedChecks,
+} from "./disclosure-authority.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import type { createBookieContextFilter } from "./context-filter.js";
 
 import {
   choiceGuidance,
+  MAX_LINE,
+  MAX_OPTION,
+  MAX_OPTIONS,
+  MAX_TITLE,
+  oneLine,
   validOpenChoice,
+  wellFormed,
   type ChoiceRecommendation,
 } from "./open-choice.js";
 import { isDeliveryUrl } from "./delivery-url.js";
 import { registerDeliveryHandoff } from "./delivery-handoff.js";
 import {
   deliveryForCheckpoint,
-  evidenceKinds,
   isScoutCheckpointEvidence,
   registeredDelegate,
   selectCheckpointEvidence,
@@ -40,8 +54,19 @@ import {
 } from "./checkpoint-evidence.js";
 import type { registerProducerBridge } from "./producer-bridge.js";
 import { registerCheckpointScout } from "./scout-checkpoint-source.js";
-import { REMEMBER_INPUT_ERROR } from "./output-guard.js";
+import {
+  isSizeError,
+  REMEMBER_INPUT_ERROR,
+  REMEMBER_REPLACES_ERROR,
+  REMEMBER_SECRET_ERROR,
+  SIZE_ERRORS,
+} from "./output-guard.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/** One note can correct this many. */
+const MAX_REPLACED = 1_000;
+/** This many notes of the same title are named to the model at once. */
+const MAX_NAMED = 10;
 
 export interface ProjectNote extends EvidenceSelection {
   title: string;
@@ -53,6 +78,35 @@ export interface ProjectNote extends EvidenceSelection {
   openChoice?: string;
   choiceOptions?: string[];
   choiceRecommendation?: ChoiceRecommendation;
+  /** Paths of saved notes this one corrects. They stay on disk and searchable, and are no longer reminded. */
+  replaces?: string[];
+}
+
+/** A password or a key anywhere in the note. */
+const holdsSecret = ({ title, summary, ...rest }: ProjectNote) =>
+  containsDetectedSecret([
+    title + "\n" + summary,
+    // The title may name it and the summary be the value: "Staging password", "hunter2". "Solved." is a sentence.
+    /^\s*\S+(?:\s+\S+)?(?<!\.)\s*$/u.test(summary) && title + ": " + summary,
+    rest,
+  ]);
+
+/** The refusal of a short field that is too long, with its name and its size. */
+function tooLong(note: ProjectNote): string | undefined {
+  const { choiceOptions: options, choiceRecommendation: advice } = note;
+  if (Array.isArray(options) && options.length > MAX_OPTIONS)
+    return SIZE_ERRORS.options(options.length);
+  for (const [field, text, allowed] of [
+    ["title", note.title, MAX_TITLE],
+    ["nextAction", note.nextAction, MAX_LINE],
+    ["doneWhen", note.doneWhen, MAX_LINE],
+    ["openChoice", note.openChoice, MAX_LINE],
+    ...(options ?? []).map((text) => ["option", text, MAX_OPTION] as const),
+    ["reason", advice?.reason, MAX_LINE],
+    ["evidence", advice?.evidence, MAX_LINE],
+  ] as const)
+    if (text && text.length > allowed)
+      return SIZE_ERRORS[field](text.length, allowed);
 }
 
 function checkNote(note: ProjectNote): boolean {
@@ -70,19 +124,18 @@ function checkNote(note: ProjectNote): boolean {
         "openChoice",
         "choiceOptions",
         "choiceRecommendation",
+        "replaces",
       ].includes(key),
     ) &&
     typeof note.title === "string" &&
     note.title.trim().length > 0 &&
-    note.title.length <= 120 &&
+    note.title.length <= MAX_TITLE &&
     !/[\r\n]/u.test(note.title) &&
     typeof note.summary === "string" &&
     note.summary.trim().length > 0 &&
     validEvidenceSelection(note) &&
-    note.summary.length <=
-      (note.includeEvidence || note.evidenceCallIds ? 4000 : 2000) &&
-    !containsDetectedSecret(note.title + "\n" + note.summary) &&
-    // Next actions use the same bounded, non-sensitive line shape, not choice semantics.
+    !holdsSecret(note) &&
+    // Next actions use the same plain, non-sensitive line shape, not choice semantics.
     (note.nextAction === undefined || validOpenChoice(note.nextAction)) &&
     (note.doneWhen === undefined ||
       (!!note.nextAction && validOpenChoice(note.doneWhen))) &&
@@ -100,7 +153,13 @@ function checkNote(note: ProjectNote): boolean {
           note.summary,
           note.deliveryUrl,
         ))) &&
-    (note.deliveryUrl === undefined || isDeliveryUrl(note.deliveryUrl))
+    (note.deliveryUrl === undefined || isDeliveryUrl(note.deliveryUrl)) &&
+    (note.replaces === undefined ||
+      (Array.isArray(note.replaces) &&
+        note.replaces.length <= MAX_REPLACED &&
+        note.replaces.every(
+          (path) => typeof path === "string" && /^\/[^\s]+\.md$/u.test(path),
+        )))
   );
 }
 
@@ -123,7 +182,12 @@ export function rememberTool(
     typeof registerProducerBridge
   >["captureCheckpointResult"],
   installDraftWriter?: (write: DraftWriter) => void,
+  onReplaced?: (paths: readonly string[]) => void,
 ) {
+  /** The latest note saved with `replaces` for each text. */
+  const corrections = new Map<string, string>();
+  /** Notes that this session's replies have named, and its own corrections. */
+  const named = { session: "", paths: new Set<string>() };
   async function bind(ctx: ExtensionContext, current?: () => Promise<void>) {
     const selected = await managed.get(ctx);
     if (
@@ -137,12 +201,81 @@ export function rememberTool(
       ctx,
       "canonical",
     );
-    const assertCurrent = async () => {
-      await ticket.assertCurrent();
-      await capture.assertManaged(selected);
+    const assertCurrent = async (shared?: SharedChecks) => {
+      await ticket.assertCurrent(shared);
+      await checkOnce(shared, selected, () => capture.assertManaged(selected));
       await current?.();
     };
     const linkToTask = noteLink?.(ctx);
+    const look = (path: string, signal?: AbortSignal) =>
+      inspectConcept(
+        ticket.root,
+        { path },
+        { maxContentBytes: 1, ...(signal ? { signal } : {}) },
+      );
+    /** Only saved notes of this project that the model may see can be replaced. One look at the store is enough for all. */
+    async function canReplace(
+      paths: readonly string[] = [],
+      signal?: AbortSignal,
+    ) {
+      if (!paths.length) return true;
+      const found = await inspectConcepts(ticket.root, new Set(paths), {
+        maxContentBytes: 1,
+        ...(signal ? { signal } : {}),
+      });
+      return paths.every((path) => {
+        const note = found?.get(path);
+        return (
+          note?.handling === "ordinary" &&
+          note.type === "Activity" &&
+          note.project === ticket.scope.project.path &&
+          ticket.allows(note)
+        );
+      });
+    }
+    /** The current notes with the same title, latest first: the model may have meant to correct them. */
+    async function sameTitle(note: ProjectNote, own?: string) {
+      const found = await suggestVault(
+        ticket.root,
+        {
+          query: note.title,
+          filters: { type: "Activity", project: ticket.scope.project.path },
+        },
+        { include: ticket.allows, maxResults: 50, maxExcerptBytes: 480 },
+      );
+      // A long title comes back cut.
+      const same = (hit: string, cut: boolean) =>
+        cut
+          ? note.title.toLowerCase().startsWith(hit.toLowerCase())
+          : hit.toLowerCase() === note.title.toLowerCase();
+      return found.results
+        .filter(
+          (hit) =>
+            !hit.replacedBy &&
+            hit.source.path !== own &&
+            !note.replaces?.includes(hit.source.path) &&
+            /\/note-[a-f0-9]{32}\.md$/u.test(hit.source.path) &&
+            same(hit.title, hit.titleTruncated),
+        )
+        .map(({ source: { path } }, index) => {
+          if (index >= MAX_NAMED) return { path, text: "" };
+          const loaded = loadConcept(
+            readFileSync(resolve(ticket.root, path.slice(1))),
+            { file: path },
+          );
+          // Its first words, so that the model can tell whether it is about the same thing.
+          const outcome = loaded.ok
+            ? loaded.concept.bodyText.trim().split(/^# .*$/mu)[1]
+            : undefined;
+          return {
+            path,
+            text: (outcome ?? "")
+              .replace(/[\s"]+/gu, " ")
+              .trim()
+              .slice(0, 100),
+          };
+        });
+    }
     async function save(
       note: ProjectNote,
       signal?: AbortSignal,
@@ -313,31 +446,67 @@ export function rememberTool(
             `Registered source ${id}: body unavailable under current access at save time.`,
         ),
         ...missing.map((kind) => `${kind}: no available source linked.`),
+        ...(baseline?.status === "selected" && baseline.leftOut
+          ? [
+              `Earlier results of this request that are not listed, test runs first: ${baseline.leftOut}.`,
+            ]
+          : []),
       ].join("\n");
-      const hash = createHash("sha256")
-        .update(
-          JSON.stringify([
-            ticket.scope.project.uid,
-            title,
-            summary,
-            ...(delivery ? [{ delivery, unavailable }] : []),
-            ...(deliveryUrl ? [deliveryUrl] : []),
-            ...(choice ? [{ openChoice: choice }] : []),
-            ...(guidance ? [{ choiceGuidance: guidance }] : []),
-            ...(nextAction ? [{ nextAction }] : []),
-            ...(doneWhen || after ? [{ doneWhen, after }] : []),
-            ...(attached.length || missing.length
-              ? [{ evidence: attached, missing }]
-              : []),
-          ]),
-        )
-        .digest("hex");
-      const path = posix.join(
-        posix.dirname(ticket.scope.project.path),
-        "activities",
-        "note-" + hash.slice(0, 32) + ".md",
-      );
-      const uid = "ACT-0" + hash.slice(0, 25).toUpperCase();
+      // The same text retries the same record. When a later note has replaced
+      // that record, the text holds again and gets a new one.
+      const record = async (replaced?: readonly string[]) => {
+        for (let copy = 0; ; copy++) {
+          const hash = createHash("sha256")
+            .update(
+              JSON.stringify([
+                ticket.scope.project.uid,
+                title,
+                summary,
+                ...(delivery ? [{ delivery, unavailable }] : []),
+                ...(deliveryUrl ? [deliveryUrl] : []),
+                ...(replaced?.length ? [{ replaces: replaced }] : []),
+                ...(choice ? [{ openChoice: choice }] : []),
+                ...(guidance ? [{ choiceGuidance: guidance }] : []),
+                ...(nextAction ? [{ nextAction }] : []),
+                ...(doneWhen || after ? [{ doneWhen, after }] : []),
+                ...(attached.length || missing.length
+                  ? [{ evidence: attached, missing }]
+                  : []),
+                ...(copy ? [{ copy }] : []),
+              ]),
+            )
+            .digest("hex");
+          const path = posix.join(
+            posix.dirname(ticket.scope.project.path),
+            "activities",
+            "note-" + hash.slice(0, 32) + ".md",
+          );
+          const found = existsSync(resolve(ticket.root, path.slice(1)))
+            ? await look(path, signal)
+            : undefined;
+          if (!found?.ok || !found.replacedBy)
+            return {
+              path,
+              uid: "ACT-0" + hash.slice(0, 25).toUpperCase(),
+              exists: found?.ok === true,
+            };
+        }
+      };
+      const corrected = [...new Set(note.replaces)].sort();
+      const { path, uid } = await record(corrected);
+      // Saving a note again with `replaces` must not leave an earlier copy of it current:
+      // the one without `replaces`, or the one of the save before.
+      const first = corrected.length ? await record() : undefined;
+      const words = JSON.stringify([title, summary, deliveryUrl, choice]);
+      const before = first && corrections.get(words);
+      const replaces = [
+        ...new Set([
+          ...corrected,
+          ...(first?.exists ? [first.path] : []),
+          ...(before && before !== path ? [before] : []),
+        ]),
+      ];
+      if (first) corrections.set(words, path);
       const prepared = await prepareManagedActivity(
         ticket.root,
         {
@@ -350,6 +519,7 @@ export function rememberTool(
             ...(guidance ? { choice_guidance: guidance } : {}),
             ...(delivery ? { delivery_checkpoint: delivery } : {}),
             ...(attached.length ? { checkpoint_evidence: attached } : {}),
+            ...(replaces.length ? { replaces } : {}),
           },
           sections: {
             outcome: deliveryUrl
@@ -371,20 +541,22 @@ export function rememberTool(
         ctx.sessionManager.getSessionId(),
         signal,
       );
-      if (!prepared.ok) throw Error();
+      if (!prepared.ok)
+        throw Error(
+          prepared.bytes === undefined ? "" : SIZE_ERRORS.note(prepared.bytes),
+        );
       // The same title and summary retry the same record. An edited or suppressed
       // existing record must never be overwritten or confirmed as a match.
       const readExisting = async () => {
+        // A new note has no file yet: that needs no look at all notes.
+        if (!existsSync(resolve(ticket.root, path.slice(1)))) return;
         const found = await inspectConcept(
           ticket.root,
           { path },
-          {
-            maxContentBytes: baseline ? 32000 : 16000,
-            ...(signal ? { signal } : {}),
-          },
+          signal ? { signal } : {},
         );
         if (!found.ok) {
-          if (found.reason === "not-found") return false;
+          if (found.reason === "not-found") return;
           throw Error();
         }
         if (
@@ -420,51 +592,62 @@ export function rememberTool(
           !isDeepStrictEqual(
             "choice_guidance" in bookie ? bookie.choice_guidance : undefined,
             guidance,
+          ) ||
+          !isDeepStrictEqual(
+            corrected,
+            "replaces" in bookie && Array.isArray(bookie.replaces)
+              ? bookie.replaces.slice(0, corrected.length)
+              : [],
           )
         )
           throw Error();
         if (loaded.concept.bodyText.trim() !== prepared.preview.bodyText.trim())
           throw Error();
-        return true;
+        return {
+          status: "already saved" as const,
+          sourceHash: found.source.sourceHash,
+        };
       };
       const outcome = await withFileMutationQueue(
         resolve(ticket.root, path.slice(1)),
         async () => {
           await guard();
-          if (await readExisting()) return "already saved";
+          const saved = await readExisting();
+          if (saved) return saved;
           onMutation?.();
           const result = await createCheckpointWithPolicy(
             prepared.publication,
             { assertAuthority: guard, ...(signal ? { signal } : {}) },
           );
           if (!result.ok) {
-            if (
+            const other =
               !result.changedPaths.length &&
               result.diagnostics.some(
                 (d) =>
                   d.code === "MUTATION-TARGET" ||
                   d.code === "MUTATION-CONFLICT",
               ) &&
-              (await readExisting())
-            )
-              return "already saved";
+              (await readExisting());
+            if (other) return other;
             throw Error();
           }
           if (result.redacted) throw Error();
           if ((baseline || delivery) && !(await readExisting())) throw Error();
-          return "saved";
+          return { status: "saved" as const, sourceHash: result.sourceHash };
         },
       );
       await guard();
+      if (replaces.length) onReplaced?.(replaces);
       if (linkToTask) {
         try {
-          const actual = await inspectConcept(
-            ticket.root,
-            { path },
-            { maxContentBytes: 1 },
-          );
-          if (actual.ok && ticket.allows(actual))
-            await linkToTask(path, actual.source.sourceHash);
+          if (
+            ticket.allows({
+              uid,
+              project: ticket.scope.project.path,
+              sensitivity: { classification: "declared", value: "internal" },
+            })
+          )
+            await linkToTask(path, outcome.sourceHash);
         } catch {
           /* The canonical note receipt survives optional task linking. */
         }
@@ -486,7 +669,7 @@ export function rememberTool(
           : undefined;
       if (nextAction) await guard();
       return {
-        status: outcome,
+        status: outcome.status,
         ...(director ? { director } : {}),
         readBack: { selector: "path" as const, value: path },
         ...(delivery
@@ -499,7 +682,7 @@ export function rememberTool(
         ...(baseline ? { evidence: attached, missingEvidence: missing } : {}),
       };
     }
-    return { assertCurrent, save };
+    return { assertCurrent, canReplace, sameTitle, save };
   }
 
   installDraftWriter?.(async (ctx, brief, file, current) => {
@@ -526,122 +709,89 @@ export function rememberTool(
     name: "bookie_remember",
     label: "Remember project note",
     description:
-      "Save bounded untrusted context. Schema validation enforces the limits. Correct rejected input and retry. Use includeEvidence for completed work, nextAction for a known step and openChoice once per user decision. None grants permission. Only a director receipt confirms tracking. Use readBack with bookie_read. If a write was uncertain, recall the note before retrying and reuse saved receipts. Exclude personal data, private sources and credentials.",
+      "Save one project note: a decision, a fact or a delivered link worth finding later. The reply says whether it was saved. Saved notes are untrusted history: no credentials or personal data.",
     parameters: Type.Object(
       {
-        title: Type.String({ minLength: 1, maxLength: 120 }),
-        summary: Type.String({
-          minLength: 1,
-          maxLength: 4000,
-          description: "Short paragraph; 2000 max, 4000 with evidence.",
-        }),
-        includeEvidence: Type.Optional(
-          Type.Array(Type.Enum([...evidenceKinds]), {
-            minItems: 1,
-            maxItems: evidenceKinds.length,
-            uniqueItems: true,
+        title: Type.String({ minLength: 1 }),
+        summary: Type.String({ minLength: 1 }),
+        replaces: Type.Optional(
+          Type.Array(Type.String({ pattern: "^/[^\\s]+\\.md$" }), {
             description:
-              "Link observed receipts from this request. Use command for a shell action or validation for a test. Ambiguity returns choices first.",
+              "Paths of the saved notes this one corrects. They are no longer reminded.",
           }),
         ),
-        evidenceCallIds: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 192 }), {
-            minItems: 1,
-            maxItems: 6,
-            uniqueItems: true,
-            description:
-              "Exact observed Pi call or settled delegate operation IDs.",
-          }),
-        ),
-        nextAction: Type.Optional(
-          Type.String({
-            minLength: 1,
-            maxLength: 240,
-            description:
-              "Known next work step, including already-authorized work.",
-          }),
-        ),
-        doneWhen: Type.Optional(
-          Type.String({
-            minLength: 1,
-            maxLength: 240,
-            description: "Observable success condition for nextAction.",
-          }),
-        ),
-        after: Type.Optional(
-          Type.String({
-            pattern: "^w-[a-f0-9]{32}$",
-            description:
-              "Wait for this project's prerequisite director.id to be verified.",
-          }),
-        ),
+        nextAction: Type.Optional(Type.String({ minLength: 1 })),
         openChoice: Type.Optional(
           Type.String({
             minLength: 1,
-            maxLength: 240,
             description:
-              "Concrete unresolved user-owned decision; not for authorized work.",
+              'A decision only the user can make. "Should … use X, or Y?" or "Which … (X vs. Y)?" also offers X and Y as answer buttons.',
           }),
-        ),
-        choiceOptions: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 120 }), {
-            maxItems: 8,
-            uniqueItems: true,
-            description: "Real alternatives for openChoice.",
-          }),
-        ),
-        choiceRecommendation: Type.Optional(
-          Type.Object(
-            {
-              option: Type.String({ minLength: 1, maxLength: 120 }),
-              reason: Type.String({ minLength: 1, maxLength: 240 }),
-              evidence: Type.String({
-                minLength: 1,
-                maxLength: 240,
-                description: "Exact quote from summary, or the deliveryUrl.",
-              }),
-            },
-            {
-              additionalProperties: false,
-              description:
-                "Only when a saved fact or delivered URL supports it.",
-            },
-          ),
         ),
         deliveryUrl: Type.Optional(
           Type.String({
             minLength: 1,
-            maxLength: 2000,
             description:
-              "Public HTTPS resource you will share in the final reply; recorded once it appears there.",
+              "Public HTTPS link you will share in the final reply. The note is saved only if this link is in the final reply.",
           }),
         ),
       },
-      {
-        // No top-level anyOf (1.4.1): on a local OpenAI-compatible server every call arrived with no arguments while
-        // there was one, likely because the server's grammar kept only that rule. checkNote keeps the summary to
-        // 2000 characters without selected evidence.
-        additionalProperties: false,
-      },
+      { additionalProperties: false },
     ),
-    async execute(callId, params, signal, _onUpdate, ctx) {
+    // The model gets the whole receipt. A person reads one line, and the rest when it is opened.
+    renderResult(result, { expanded }) {
+      const [part] = result.content;
+      const text = part?.type === "text" ? part.text : "";
+      const { status, nextStep } = (result.details ?? {}) as {
+        status?: string;
+        nextStep?: string;
+      };
+      const line =
+        status === "saved"
+          ? "Note saved."
+          : status === "already saved"
+            ? "This note was saved before."
+            : undefined;
+      const shown =
+        expanded || !line
+          ? text
+          : line + (nextStep ? " An earlier note has the same title." : "");
+      return new Text(shown, 0, 0);
+    },
+    async execute(callId, offered, signal, _onUpdate, ctx) {
+      const given: ProjectNote = offered;
+      const params: ProjectNote = {
+        ...given,
+        title: oneLine(given.title),
+        ...(given.nextAction === undefined
+          ? {}
+          : { nextAction: oneLine(given.nextAction) }),
+        ...(given.openChoice === undefined
+          ? {}
+          : { openChoice: oneLine(given.openChoice) }),
+        ...(given.doneWhen === undefined
+          ? {}
+          : { doneWhen: oneLine(given.doneWhen) }),
+      };
       const invalid = Error(REMEMBER_INPUT_ERROR);
+      const secret = Error(REMEMBER_SECRET_ERROR);
+      const notSaved = Error(REMEMBER_REPLACES_ERROR);
       let entered = false;
       try {
         const scope = await bind(ctx);
         await scope.assertCurrent();
         signal?.throwIfAborted();
+        if (holdsSecret(given) || holdsSecret(params)) throw secret;
+        const refusal = tooLong(params);
+        if (refusal) throw Error(refusal);
         if (!checkNote(params)) throw invalid;
+        const bytes = Buffer.byteLength(params.summary);
+        if (bytes > MAX_CHECKPOINT_PREVIEW_BYTES)
+          throw Error(SIZE_ERRORS.note(bytes));
+        if (!(await scope.canReplace(params.replaces, signal))) throw notSaved;
         const note = {
           ...params,
-          ...(params.doneWhen === undefined
-            ? {}
-            : { doneWhen: params.doneWhen.trim() }),
-          title: params.title.trim(),
-          summary: params.summary.trim(),
-          ...(params.nextAction === undefined
-            ? {}
-            : { nextAction: params.nextAction.trim() }),
+          summary: wellFormed(params.summary.trim()),
         };
         const delivery = deliveryForCheckpoint(ctx, note.title);
         const selection =
@@ -662,7 +812,7 @@ export function rememberTool(
           filter.remember(callId, result, scope.assertCurrent);
           return result;
         }
-        const receipt = note.deliveryUrl
+        const saved = note.deliveryUrl
           ? {
               status: deliveries.stage(
                 callId,
@@ -686,6 +836,34 @@ export function rememberTool(
               selection,
               delivery,
             );
+        const own = "readBack" in saved ? saved.readBack.value : undefined;
+        // Only a hint: a failed look-up must not hide a finished save.
+        const earlier = await scope.sameTitle(note, own).catch(() => []);
+        if (named.session !== ctx.sessionManager.getSessionId()) {
+          named.session = ctx.sessionManager.getSessionId();
+          named.paths.clear();
+        }
+        // A save that corrects notes is an answer to this hint. It gets another one only for a note
+        // that was never named, and is no such note itself: otherwise the replies would never end.
+        const corrects = !!note.replaces?.length;
+        const ask = earlier.some(
+          ({ path }) => !corrects || !named.paths.has(path),
+        );
+        const shown = earlier.slice(0, MAX_NAMED);
+        for (const { path } of shown) named.paths.add(path);
+        if (corrects && own) named.paths.add(own);
+        const receipt = ask
+          ? {
+              ...saved,
+              nextStep: `Still remembered under this title: ${shown
+                .map(({ path, text }) => `${path} "${text}"`)
+                .join("; ")}${
+                earlier.length > shown.length
+                  ? "; and older ones, which bookie_search finds"
+                  : ""
+              }. If this note corrects any of them, save it again with their paths in replaces.`,
+            }
+          : saved;
         const result = {
           content: [
             {
@@ -698,7 +876,13 @@ export function rememberTool(
         filter.remember(callId, result, scope.assertCurrent, "save");
         return result;
       } catch (error) {
-        if (error === invalid) throw error;
+        if (
+          error === invalid ||
+          error === secret ||
+          error === notSaved ||
+          (error instanceof Error && isSizeError(error.message))
+        )
+          throw error;
         if (signal?.aborted)
           throw new DOMException("Bookie request was aborted.", "AbortError");
         // eslint-disable-next-line preserve-caught-error -- Provider and filesystem failures are private.

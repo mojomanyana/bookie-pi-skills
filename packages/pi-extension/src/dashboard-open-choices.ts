@@ -6,7 +6,12 @@ import {
 } from "./choice-answer.js";
 import { posix } from "node:path";
 import { inspectConcept, loadConcept, searchVault } from "pi-bookie-core";
-import { choiceFromActivity, safeChoiceLine } from "./open-choice.js";
+import {
+  choiceFromActivity,
+  MAX_TITLE,
+  safeChoiceLine,
+  shorten,
+} from "./open-choice.js";
 
 export interface ChoiceAccess {
   root: string;
@@ -45,8 +50,11 @@ export async function dashboardOpenChoices(
       },
     },
     {
-      maxResults: 50,
-      maxTotalConceptBytes: 16 * 1024 * 1024,
+      currentOnly: true,
+      include: access.allows,
+      // Answered questions are among them, so an open one can stand behind the first fifty.
+      maxResults: 50_000,
+      maxTotalTextBytes: 1_048_576,
       ...(signal ? { signal } : {}),
     },
   );
@@ -65,7 +73,7 @@ export async function dashboardOpenChoices(
   let bytes = 0;
   for (const hit of scan.results) {
     checkDashboardAbort(signal);
-    if (!access.allows(hit) || posix.dirname(hit.source.path) !== dir) continue;
+    if (posix.dirname(hit.source.path) !== dir) continue;
     const digest = /^note-([a-f0-9]{32})\.md$/u.exec(
       posix.basename(hit.source.path),
     )?.[1];
@@ -83,11 +91,7 @@ export async function dashboardOpenChoices(
       const record = await inspectConcept(
         access.root,
         { path: hit.source.path },
-        {
-          maxContentBytes: 16_000,
-          maxTotalConceptBytes: 16 * 1024 * 1024,
-          ...(signal ? { signal } : {}),
-        },
+        signal ? { signal } : {},
       );
       if (
         !record.ok ||
@@ -124,9 +128,10 @@ export async function dashboardOpenChoices(
       id,
       kind: "work",
       state: "observed",
-      label,
-      ...(safeChoiceLine(hit.title, 120) && !hit.titleTruncated
-        ? { details: [hit.title] }
+      // Daddy refuses a dashboard with a line above 240 characters.
+      label: shorten(label, 240),
+      ...(safeChoiceLine(hit.title, MAX_TITLE)
+        ? { details: [shorten(hit.title, 240)] }
         : {}),
     };
     // The v1 dashboard accepts eight rows and 4 KiB including the readiness row.

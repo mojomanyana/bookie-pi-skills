@@ -1,5 +1,59 @@
 # pi-bookie release notes
 
+## [1.6.0-v4.3]
+
+This version is developed and tested with Pi 1.9.0. Other versions of Pi are not tested.
+
+### Long notes and large projects
+
+- A note can now hold 400,000 bytes, and Pi reads a long one back in parts. Before, Bookie refused a summary above 2,000 characters, or above 4,000 with evidence.
+- Search shows the place of the match in a long note and leads from page to page, so that every match can be reached.
+- A project memory may hold 50,000 notes and 512 MiB. Before, Bookie refused it above 2,000 notes or 16 MiB.
+- When a text is too large, the refusal says how large it is, how large it may be and what to do instead.
+- Open questions no longer disappear from the dashboard behind fifty answered ones.
+- Beside Director, a request reads all notes again for the reminder only after one of them has changed. A search or a read usually looks at all notes once; before, it did so again for each note it had found. It still takes longer the more notes there are: with a thousand, a search takes about two to five seconds and a save eight to twenty.
+
+### Correcting a note
+
+- A new note can replace older ones. The old notes stay on disk and searchable, are marked with the note that holds now, and are no longer brought up by the reminder, also not in the conversation that corrected them.
+- In a vault that you selected with `/bookie-context`, the later note is named only when its class is allowed.
+- When a current note already has the same title, the reply to the save says so, so that Pi can correct it.
+- A proposed note with a title in Japanese, Chinese, Cyrillic or another script is no longer dropped as a duplicate of a different note.
+
+### Passwords and keys
+
+- Bookie also refuses keys of npm, GitLab, Hugging Face, PyPI and SendGrid, signed web tokens, signed addresses, webhook addresses, and passwords written in a sentence or a command. The refusal does not repeat the value and says what to write instead.
+- Ordinary notes about these things are saved, for example `max_tokens: 4096` or "Refresh token: rotated every 30 days".
+- One note that seems to hold a key no longer silences the reminder of the others. In the same way, the automatic checkpoint before a compaction leaves out only the messages that seem to hold a key.
+
+### Reminders and history
+
+- In the terminal the reminder keeps its place in the conversation, also after Escape. Before, without Director, it was gone with the second message, and the provider could not reuse what it had already read.
+- The reminder reads whole notes and considers up to 200 different words of your message instead of the first eight.
+- Up to 64 results of reading and 64 receipts of saving stay in the conversation, instead of eight each. Pi has to read a note again less often.
+
+### Fewer messages
+
+- The automatic review sync says something only when it registered a new result, found an entry it could not read or could not finish. When a file was in use, it first tries once more by itself. When the package Director leads the window, Bookie shows nothing by itself: what you have to know, such as the two warnings that do not pass by themselves, Director tells you, once. Lines about the automatic checkpoint at a compaction are left out.
+- When the list of 1,024 links to results of other packages is full, Bookie makes room by forgetting the oldest links that no note uses. The results themselves stay where they are. Before, new results could not be linked any more.
+- A saved note shows one line in the terminal. Open it to see the whole receipt.
+
+### Task history
+
+- One archive holds 256 MiB, 5,000 tasks and 500,000 entries, instead of 32 MiB, 128 tasks and 10,000 entries.
+- `/bookie-task track` and `/bookie-task checkpoint` name the files whose content is not kept, and why. The limit of 4 MiB for all tracked files together is gone; 32 files of 1 MiB each remain.
+- A file that seems to hold a password or a key no longer stops an export or an import. Its content is left out, and the message says of how many files.
+
+### Changed tools
+
+- `bookie_read` and `bookie_checkpoint` are offered to the model when they are needed, no longer from the first request. `PI_BOOKIE_EAGER_TOOLS=1` still offers all seven from the start.
+- `bookie_search` has the modes `search`, `candidates` and `recent`. It no longer takes a vault path, a filter or a date, and the modes `exact` and `timeline` are no longer offered.
+- `bookie_remember` has fewer fields. To offer two answers for an open question, word it as "Should … use X, or Y?" or "Which … (X vs. Y)?". A checkpoint of a Principal delivery links its research, decisions and validation by itself, up to 60 results.
+
+### Going back to an earlier version
+
+- Notes stay plain files. An earlier version shows only the beginning of a long note and refuses a project memory above 2,000 notes or 16 MiB. Nothing is lost by that; this version reads it again.
+
 ## [1.6.0-v4.2]
 
 - Preserve authorized work references across sessions and recover recent scoped activity under the current Bookie grant. Record a checked draft for review without treating it as approved.

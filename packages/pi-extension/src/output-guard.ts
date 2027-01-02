@@ -1,12 +1,22 @@
 /* eslint-disable preserve-caught-error -- This disclosure boundary intentionally drops private provider/filesystem causes. */
 import {
   choiceHistoryIds,
+  hasChoiceRecords,
   historyChoice,
   projectChoiceMetadata,
 } from "./choice-answer.js";
 import { legacyDeliveryStatus } from "./checkpoint-evidence.js";
 import { CHOICE_INTERPRETATION } from "./memory-guidance.js";
-import { loadConcept } from "pi-bookie-core";
+import {
+  DEFAULT_MAX_CONCEPT_BYTES,
+  inspectConcepts,
+  loadConcept,
+  MAX_CHECKPOINT_PREVIEW_BYTES,
+  MAX_CONTEXT_TEXT_BYTES,
+  MAX_FILESYSTEM_QUERY_BYTES,
+  MAX_SELECTED_NOTES,
+} from "pi-bookie-core";
+import { MAX_LINE, MAX_OPTION, MAX_OPTIONS, MAX_TITLE } from "./open-choice.js";
 import type {
   MutationDiagnostic,
   PrepareCheckpointFailureReason,
@@ -45,6 +55,28 @@ export function retainToolPayload<T extends object>(
 }
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
+/** Names the later note of these only when the model may see it as well. */
+async function nameLater(
+  ticket: { root: string; allows(value: unknown): boolean },
+  notes: readonly Record<string, unknown>[],
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>[]> {
+  const later = new Set(
+    notes.flatMap(({ replacedBy }) =>
+      typeof replacedBy === "string" ? [replacedBy] : [],
+    ),
+  );
+  if (later.size === 0) return [...notes];
+  const found = await inspectConcepts(ticket.root, later, {
+    maxContentBytes: 1,
+    ...(signal ? { signal } : {}),
+  });
+  return notes.map(({ replacedBy, ...note }) =>
+    typeof replacedBy === "string" && ticket.allows(found?.get(replacedBy))
+      ? { ...note, replacedBy }
+      : note,
+  );
+}
 type BookieToolName =
   | "bookie_read"
   | "bookie_search"
@@ -112,11 +144,14 @@ export function guardBookieTool<P extends TSchema, D, S>(
               "filesystem",
               result.complete,
             );
-            contextFilter?.remember(callId, output, check, "body", inspect);
+            contextFilter?.remember(callId, output, check, "scan", inspect);
             return output;
           }
           if (values.effectiveAt !== undefined || values.knownAt !== undefined)
             throw Error(RECALL_INPUT_ERROR);
+          const bytes = Buffer.byteLength(String(values.query));
+          if (bytes > MAX_FILESYSTEM_QUERY_BYTES)
+            throw Error(SIZE_ERRORS.query(bytes));
         }
         const managedSearch =
           tool.name === "bookie_search" &&
@@ -182,10 +217,12 @@ export function guardBookieTool<P extends TSchema, D, S>(
             );
         if (!object(raw)) throw Error(DISCLOSURE_WITHHELD);
         let filtered: Record<string, unknown>;
+        let shorter: ((shown: number) => object) | undefined;
         if (tool.name === "bookie_read") {
           if (!ticket.allows(raw)) throw Error(DISCLOSURE_WITHHELD);
+          const [note] = await nameLater(ticket, [raw], signal);
           filtered = Object.fromEntries(
-            Object.entries(raw).filter(
+            Object.entries(note!).filter(
               ([key]) =>
                 ![
                   "diagnostics",
@@ -197,7 +234,7 @@ export function guardBookieTool<P extends TSchema, D, S>(
           if (
             raw.type === "Activity" &&
             raw.handling === "ordinary" &&
-            !raw.sourceTruncated &&
+            !raw.contentOffset &&
             typeof raw.sourceText === "string" &&
             object(raw.source) &&
             typeof raw.source.path === "string"
@@ -233,23 +270,36 @@ export function guardBookieTool<P extends TSchema, D, S>(
             Object.assign(filtered, await projectChoiceMetadata(ticket, ref));
           }
         } else if (tool.name === "bookie_search") {
-          const results: unknown[] = [];
+          let found: Record<string, unknown>[] = Array.isArray(raw.results)
+            ? raw.results
+            : [];
+          // A managed search has looked only at what the model may see.
+          if (!managedSearch) found = await nameLater(ticket, found, signal);
+          const first = object(values) ? Number(values.offset ?? 0) : 0;
+          // Each hit with its place in the whole list, so that the next page can begin behind the last one shown.
+          const results: { hit: Record<string, unknown>; at: number }[] = [];
           let checked = 0,
-            limited = false;
-          const visible: Record<string, unknown>[] = (
-            Array.isArray(raw.results) ? raw.results : []
-          ).filter(ticket.allows);
-          const candidates = visible.map((hit) => ({
-            hit,
-            ref: historyChoice(ticket!, hit),
-          }));
+            limited = false,
+            end = raw.resultsTruncated ? first + found.length : undefined;
+          const candidates = [];
+          for (const [index, hit] of found.entries()) {
+            if (!ticket.allows(hit)) continue;
+            const ref = historyChoice(ticket, hit);
+            const plain =
+              ref?.kind === "note" && !(await hasChoiceRecords(ticket, ref.id));
+            candidates.push({
+              hit,
+              at: first + index,
+              ref: plain ? undefined : ref,
+            });
+          }
           // A large general search often mostly finds ordinary notes. Check the
           // receipt index once, then spend exact reads only on linked choices.
           const index =
             candidates.filter((x) => x.ref).length > 8
               ? await choiceHistoryIds(ticket)
               : undefined;
-          for (const { hit, ref } of candidates) {
+          for (const { hit, at, ref } of candidates) {
             if (
               !ref ||
               (ref.kind === "note" &&
@@ -257,42 +307,48 @@ export function guardBookieTool<P extends TSchema, D, S>(
                 !index.truncated &&
                 !index.ids.has(ref.id))
             ) {
-              results.push(hit);
+              results.push({ hit, at });
               continue;
             }
+            // Each linked choice costs several looks at all notes: the ninth one begins the next page.
             if (++checked > 8) {
-              limited = true;
-              if (ref.kind === "note")
-                results.push({
-                  ...hit,
-                  choiceResolution: { status: "unknown" },
-                  choiceDisposition: { status: "unknown" },
-                });
-              continue;
+              end = at;
+              break;
             }
             try {
               results.push({
-                ...hit,
-                ...(await projectChoiceMetadata(ticket, ref)),
+                hit: { ...hit, ...(await projectChoiceMetadata(ticket, ref)) },
+                at,
               });
             } catch {
               limited = true;
             }
           }
+          const page = (shorter = (shown: number) => {
+            const next = results[shown]?.at ?? end;
+            const hits = results.slice(0, shown).map(({ hit }) => hit);
+            return {
+              mode: "filesystem",
+              ...(hits.some(
+                (hit) =>
+                  "choiceResolution" in hit || "choiceDisposition" in hit,
+              )
+                ? { choiceInterpretation: CHOICE_INTERPRETATION }
+                : {}),
+              complete: raw.complete === true && next === undefined && !limited,
+              results: hits,
+              ...(next === undefined
+                ? {}
+                : {
+                    nextOffset: next,
+                    nextStep: `More notes match. Call bookie_search again with offset ${next} for the next ones.`,
+                  }),
+              resultsTruncated: next !== undefined || limited,
+            };
+          });
           filtered = {
-            mode: "filesystem",
-            ...(results.some(
-              (r) =>
-                object(r) &&
-                ("choiceResolution" in r || "choiceDisposition" in r),
-            )
-              ? { choiceInterpretation: CHOICE_INTERPRETATION }
-              : {}),
-            complete:
-              raw.complete === true && !raw.resultsTruncated && !limited,
-            results,
+            ...page(results.length),
             scope: "selected project and allowed classes",
-            resultsTruncated: raw.resultsTruncated === true || limited,
             outputTruncated: raw.outputTruncated === true,
             ...(managedSearch
               ? {
@@ -385,12 +441,28 @@ export function guardBookieTool<P extends TSchema, D, S>(
           : verify;
         await check();
         if (owner) signal?.throwIfAborted();
-        const formatted = format(
-          tool.name as BookieToolName,
-          filtered,
-          "filesystem",
-          filtered.complete !== false,
-        );
+        const answer = () =>
+          format(
+            tool.name as BookieToolName,
+            filtered,
+            "filesystem",
+            filtered.complete !== false,
+          );
+        let formatted = answer();
+        // One answer holds what Pi shows of it. A page ends before that, never in the middle of a hit.
+        let shown = Array.isArray(filtered.results)
+          ? filtered.results.length
+          : 0;
+        while (
+          shorter &&
+          shown > 1 &&
+          object(formatted.details) &&
+          formatted.details.outputTruncated
+        ) {
+          shown = Math.floor(shown * 0.8);
+          filtered = { ...filtered, ...shorter(shown) };
+          formatted = answer();
+        }
         contextFilter?.remember(callId, formatted, check);
         owner?.accept();
         return formatted;
@@ -421,6 +493,7 @@ export function guardBookieTool<P extends TSchema, D, S>(
               );
             if (
               SAFE_ERRORS.has(error.message) ||
+              isSizeError(error.message) ||
               /^Bookie (write|checkpoint) failed: [A-Z0-9,-]{1,256}\.$/.test(
                 error.message,
               )
@@ -436,6 +509,10 @@ export function guardBookieTool<P extends TSchema, D, S>(
   };
 }
 
+/** The advice after a refusal because of a password or a key. It also helps when the suspicion was wrong. */
+const WITHOUT_THE_KEY =
+  "without the value, and say where it is kept instead, for example: the key is in the variable NPM_TOKEN. If the text holds none, put no colon or equals sign after words such as password, key or token, and leave out long ids.";
+
 // Only fixed public contract guidance may cross the disclosure boundary.
 // Diagnostic files, values, arbitrary pointers and validator messages stay private.
 const AUTHORING_FEEDBACK = {
@@ -448,6 +525,9 @@ const AUTHORING_FEEDBACK = {
     "Bookie checkpoint failed: sensitivity-policy. Check frontmatter.bookie.sensitivity and fragments[].sensitivity against the vault's declared classes; the Activity class must not be excluded. Preserve the content's true classification.",
   state:
     "Bookie write failed: CONCEPT-SCHEMA. Check frontmatter.bookie.state against the concept type's allowed states. Task states: proposed, ready, in_progress, blocked, done, cancelled.",
+  bounds: `Bookie write failed: MUTATION-BOUNDS. Nothing was written: a note file can have ${DEFAULT_MAX_CONCEPT_BYTES} bytes with its metadata, and one request can change 256 metadata fields. The request file is unchanged. Split it into several notes or requests. If the request is small, another Markdown file in the vault is larger than that.`,
+  secret: `Bookie write failed: WRITE-SECRET. Nothing was written: the record seems to hold a password or an access key. Write it again ${WITHOUT_THE_KEY}`,
+  checkpointSecret: `Bookie checkpoint failed: secret-policy. No checkpoint was written: it seems to hold a password or an access key. Write it again ${WITHOUT_THE_KEY}`,
 } as const;
 
 export function writeFailureMessage(
@@ -456,6 +536,13 @@ export function writeFailureMessage(
   const codes = [...new Set(diagnostics.map(({ code }) => code))].sort();
   if (codes.length === 1 && codes[0] === "MUTATION-PATH")
     return AUTHORING_FEEDBACK.path;
+  if (codes.length === 1 && codes[0] === "WRITE-SECRET")
+    return AUTHORING_FEEDBACK.secret;
+  if (
+    codes.length === 1 &&
+    (codes[0] === "MUTATION-BOUNDS" || codes[0] === "CONCEPT-SIZE")
+  )
+    return AUTHORING_FEEDBACK.bounds;
   if (
     codes.length === 1 &&
     codes[0] === "CONCEPT-SCHEMA" &&
@@ -470,22 +557,76 @@ export function writeFailureMessage(
 
 export function checkpointPreparationFailureMessage(
   reason: PrepareCheckpointFailureReason,
+  bytes?: number,
 ): string {
+  if (bytes !== undefined) return SIZE_ERRORS.checkpoint(bytes);
   if (reason === "input") return AUTHORING_FEEDBACK.checkpointInput;
   if (reason === "vault") return AUTHORING_FEEDBACK.checkpointVault;
   if (reason === "sensitivity-policy") return AUTHORING_FEEDBACK.sensitivity;
+  if (reason === "secret-policy") return AUTHORING_FEEDBACK.checkpointSecret;
   return `Bookie checkpoint failed: ${reason}.`;
 }
 
-export const REMEMBER_INPUT_ERROR =
-  "Bookie rejected this input before saving: title must be 1–120 characters; summary 1–2000 (up to 4000 with includeEvidence or evidenceCallIds); nextAction and openChoice, when supplied, must be non-sensitive single lines of 1–240 characters. Options must be distinct with a supported recommendation, and deliveryUrl must be a safe public URL. Correct the input and retry; this validation failure saved no note.";
+export const MAX_REQUEST_BYTES = 8_000_000;
+
+type SizeError = (size: number, allowed?: number) => string;
+const tooLong =
+  (field: string): SizeError =>
+  (size, allowed) =>
+    `Bookie saved nothing: ${field} has ${size} characters, and it can have ${allowed}. Put the long text into summary, which can be long, and save the note again.`;
+/** A refusal because of the size says how much it was and how much it may be. Only the two numbers are variable. */
+export const SIZE_ERRORS = {
+  note: (bytes: number) =>
+    `Bookie saved nothing: this note has ${bytes} bytes, and one note can have ${MAX_CHECKPOINT_PREVIEW_BYTES}. Save it as several notes, or keep the long part in a file of the project and name that file in a short note.`,
+  proposal: (bytes: number) =>
+    `Bookie proposed nothing: this note has ${bytes} bytes, and one note can have ${MAX_CHECKPOINT_PREVIEW_BYTES}. Propose it as several notes, or keep the long part in a file of the project and name that file in a short note.`,
+  checkpoint: (bytes: number) =>
+    `Bookie checkpoint failed: bounds. No checkpoint was written: its text has ${bytes} bytes, and one checkpoint can have ${MAX_CHECKPOINT_PREVIEW_BYTES}. The request file is unchanged. Write it as several checkpoints.`,
+  write: (bytes: number) =>
+    `Bookie write failed: MUTATION-BOUNDS. Nothing was written: this text has ${bytes} bytes, and a note file can have ${DEFAULT_MAX_CONCEPT_BYTES}. The request file is unchanged. Write it as several notes.`,
+  request: (bytes: number) =>
+    `Bookie wrote nothing: the request file has ${bytes} bytes, and it can have ${MAX_REQUEST_BYTES}. The file is unchanged. Split it into several requests.`,
+  query: (bytes: number) =>
+    `Bookie searched nothing: the query has ${bytes} bytes, and it can have ${MAX_FILESYSTEM_QUERY_BYTES}. Search for a few words of it.`,
+  packet: (bytes: number, allowed = MAX_CONTEXT_TEXT_BYTES) =>
+    `Bookie prepared nothing: the chosen notes have ${bytes} bytes together, and one packet can have ${allowed}. Choose fewer notes, or read them one by one with bookie_read.`,
+  selection: (notes: number) =>
+    `Bookie prepared nothing: ${notes} notes were named, and one packet can have ${MAX_SELECTED_NOTES}. Prepare several packets.`,
+  title: tooLong("title"),
+  nextAction: tooLong("nextAction"),
+  doneWhen: tooLong("doneWhen"),
+  openChoice: tooLong("openChoice"),
+  option: tooLong("one of choiceOptions"),
+  reason: tooLong("choiceRecommendation.reason"),
+  evidence: tooLong("choiceRecommendation.evidence"),
+  options: (count: number) =>
+    `Bookie saved nothing: choiceOptions has ${count} entries, and it can have ${MAX_OPTIONS}. Keep the likely answers there, name the others in summary, and save the note again.`,
+} satisfies Record<string, SizeError>;
+export const isSizeError = (text: string) => {
+  const [size = 0, allowed] = (text.match(/\d+/gu) ?? []).map(Number);
+  return Object.values<SizeError>(SIZE_ERRORS).some(
+    (say) => say(size, allowed) === text,
+  );
+};
+
+export const REMEMBER_INPUT_ERROR = `Bookie rejected this input before saving: title must be 1–${MAX_TITLE} characters, and summary must not be empty. nextAction and openChoice, when supplied, must be 1–${MAX_LINE} characters of plain text, choiceOptions up to ${MAX_OPTIONS} different texts of 1–${MAX_OPTION} characters, choiceRecommendation one of them with evidence copied from the summary, and deliveryUrl a safe public URL. Correct the input and retry; this validation failure saved no note.`;
+
+export const REMEMBER_SECRET_ERROR = `Bookie saved nothing: the title, summary, nextAction, openChoice or another field seems to hold a password or an access key. Save the note again ${WITHOUT_THE_KEY}`;
+
+export const PROPOSAL_INPUT_ERROR = `Invalid memory proposal (empty, a title of more than ${MAX_TITLE} characters, or secret detected). If it holds a password or an access key, propose it again ${WITHOUT_THE_KEY}`;
+
+export const REMEMBER_REPLACES_ERROR =
+  "Bookie saved nothing: each path in replaces must be the exact path of a saved note of this project, as a reminder or bookie_search shows it. Correct or omit replaces and retry.";
 
 export const REMEMBER_SCHEMA_ERROR =
-  "Bookie tool input validation failed: title must be 1–120 characters; summary 1–2000 (up to 4000 with includeEvidence or evidenceCallIds); nextAction and openChoice, when supplied, must be single lines of 1–240 characters. Use only the documented fields and types. Correct the input and retry the save; do not repeat completed project work.";
+  "Bookie tool input validation failed: title and summary must be text and not empty; so must nextAction and openChoice, when supplied; replaces, when supplied, lists paths of saved notes. Use only the documented fields and types. Correct the input and retry the save; do not repeat completed project work.";
 
 const SAFE_ERRORS = new Set([
   REMEMBER_INPUT_ERROR,
+  REMEMBER_SECRET_ERROR,
+  REMEMBER_REPLACES_ERROR,
   REMEMBER_SCHEMA_ERROR,
+  PROPOSAL_INPUT_ERROR,
   RECALL_INPUT_ERROR,
   "Bookie exact search needs a query. Recent mode is available only for managed project memory.",
   "Bookie candidate search is unavailable. Candidate mode is available only for managed project memory.",
@@ -514,7 +655,6 @@ const SAFE_ERRORS = new Set([
   "Bookie write requires trusted approval in non-interactive mode.",
   "Bookie write was not approved.",
   "changed request file",
-  "large request file",
   "unsafe request file",
 ]);
 
@@ -525,6 +665,7 @@ export function isStaticBookieErrorMessage(value: unknown): value is string {
     (isProjectMemoryUnavailableMessage(value) ||
       value === WrongRecallVault.detail ||
       SAFE_ERRORS.has(value) ||
+      isSizeError(value) ||
       value === DISCLOSURE_WITHHELD ||
       value === MUTATION_WITHHELD ||
       value === "Bookie request was aborted.")

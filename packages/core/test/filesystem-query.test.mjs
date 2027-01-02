@@ -578,7 +578,7 @@ test("query scan distinguishes valid Markdown resources from concept candidates"
 
 test("query input, scan bounds, cancellation, and unsafe files fail observably", async (t) => {
   const { parent, root } = await temporaryVault(t);
-  const exactQuery = "😀".repeat(1_024);
+  const exactQuery = "😀".repeat(10_240);
   const exact = await searchVault(root, { query: exactQuery });
   assert.equal(exact.complete, true, JSON.stringify(exact.diagnostics));
 
@@ -589,10 +589,13 @@ test("query input, scan bounds, cancellation, and unsafe files fail observably",
     () => searchVault(root, { query: "x", extra: true }),
     () => searchVault(root, { query: "x", filters: { extra: "x" } }),
     () => searchVault(root, { query: "x", filters: { type: "" } }),
-    () => searchVault(root, { query: "x" }, { maxResults: 51 }),
+    () => searchVault(root, { query: "x" }, { maxResults: 50_001 }),
+    () => searchVault(root, { query: "x" }, { offset: -1 }),
+    () => searchVault(root, { query: "x" }, { offset: 1.5 }),
     () => searchVault(root, { query: "x" }, { maxExcerptBytes: 1_025 }),
-    () => searchVault(root, { query: "x" }, { maxTotalTextBytes: 32_769 }),
+    () => searchVault(root, { query: "x" }, { maxTotalTextBytes: 1_048_577 }),
     () => inspectConcept(root, { path: researchPath }, { maxContentBytes: 0 }),
+    () => inspectConcept(root, { path: researchPath }, { contentOffset: -1 }),
     () =>
       inspectConcept(
         root,

@@ -105,6 +105,7 @@ export {
   DEFAULT_MAX_SEARCH_RESULTS,
   DEFAULT_MAX_SEARCH_TEXT_BYTES,
   inspectConcept,
+  inspectConcepts,
   MAX_FILESYSTEM_QUERY_BYTES,
   searchVault,
   recallVault,
@@ -173,6 +174,8 @@ export {
   RECALL_MARKER_FILE,
 } from "./recall-state.js";
 export {
+  MAX_CONTEXT_TEXT_BYTES,
+  MAX_SELECTED_NOTES,
   prepareContext,
   prepareCanonicalExport,
   revalidateContext,

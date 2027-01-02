@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import registerBookie from "../dist/index.js";
 import { registerDeliveryHandoff } from "../dist/delivery-handoff.js";
-import { modelContext } from "./disclosure-fixture.mjs";
+import { directorAnswer, modelContext } from "./disclosure-fixture.mjs";
 
 const guide = "https://web.dev/learn/css";
 const explicit = {
@@ -110,9 +110,9 @@ async function simulatedRun() {
   };
   const controller = registerDeliveryHandoff(h.pi, async () => scope);
   await h.emit("agent_start");
-  const stage = async (target = scope) => {
-    controller.stage("delivery", h.ctx, target, explicit);
-    await h.result("bookie_remember", "delivery", explicit, {
+  const stage = async (target = scope, note = explicit, id = "delivery") => {
+    controller.stage(id, h.ctx, target, note);
+    await h.result("bookie_remember", id, explicit, {
       content: [],
       details: { status: "pending final reply" },
     });
@@ -121,17 +121,26 @@ async function simulatedRun() {
 }
 
 test("an uncertain explicit save leaves one attempted write when Scout also observed the same link", async () => {
-  const h = await simulatedRun();
-  await h.scout([guide]);
-  await h.stage({
-    save: async (note) => {
-      h.writes.push(note);
-      throw Error("Writer may already have published the Activity.");
-    },
-  });
-  await h.finish(guide);
-  assert.deepEqual(h.writes, [explicit]);
-  assert.equal(h.warnings.length, 1);
+  for (const led of [false, true]) {
+    const h = await simulatedRun();
+    const { said, ask } = directorAnswer();
+    if (led) h.pi.events.on("principal:director:v1", ask);
+    await h.scout([guide]);
+    await h.stage({
+      save: async (note) => {
+        h.writes.push(note);
+        throw Error("Writer may already have published the Activity.");
+      },
+    });
+    await h.finish(guide);
+    assert.deepEqual(h.writes, [explicit]);
+    // Director tells the user where it leads.
+    const text = /could not confirm saving the shared resource/u;
+    const lines = led ? said.map(([line]) => line) : h.warnings;
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], text);
+    assert.equal(h.warnings.length + said.length, 1);
+  }
 });
 
 const others = Array.from(
@@ -154,6 +163,42 @@ test("an explicit handoff still stages after a Scout result with seventeen citat
   await h.stage();
   await h.finish("Start here: " + guide);
   assert.deepEqual(h.writes, [explicit]);
+});
+
+test("every link of a long reply is kept, and the later ones share one note", async () => {
+  const links = Array.from(
+    { length: 120 },
+    (_, i) => "https://web.dev/learn/part-" + i,
+  );
+  const h = await simulatedRun();
+  await h.stage();
+  await h.scout(links);
+  await h.finish(
+    [guide, ...links].map((link) => `- [Read this](${link})`).join("\n"),
+  );
+  assert.deepEqual(h.writes[0], explicit);
+  assert.deepEqual(
+    h.writes.slice(1, -1).map((note) => note.deliveryUrl),
+    links.slice(0, 15),
+  );
+  const last = h.writes.at(-1);
+  assert.equal(last.deliveryUrl, undefined);
+  assert.equal(last.title, "Shared resources");
+  for (const link of links.slice(15))
+    assert.ok(last.summary.includes("- " + link + "\n"), link);
+  assert.deepEqual(h.warnings, []);
+});
+
+test("many notes with a link of their own are all saved after one reply", async () => {
+  const notes = Array.from({ length: 40 }, (_, i) => ({
+    title: "Lesson " + i,
+    summary: "Part " + i + " of the course.",
+    deliveryUrl: "https://web.dev/learn/lesson-" + i,
+  }));
+  const h = await simulatedRun();
+  for (const note of notes) await h.stage(undefined, note, note.title);
+  await h.finish(notes.map((note) => note.deliveryUrl).join("\n\n"));
+  assert.deepEqual(h.writes, notes);
 });
 
 test("a saved meeting decision cannot give a later research link the meeting's title", async (t) => {
@@ -221,4 +266,14 @@ test("only one delivered resource can acquire a choice from the final reply", as
   await one.stage();
   await one.finish(guide + "\n\n> Open choice: " + choice);
   assert.deepEqual(one.writes, [explicit]);
+});
+
+test("a delivered note that acquires a choice from the final reply still replaces the earlier one", async () => {
+  const note = { ...explicit, replaces: ["/activities/note-1.md"] };
+  const h = await simulatedRun();
+  await h.stage(undefined, note);
+  await h.finish(guide + "\n\nOpen choice: Which chart comes first?");
+  assert.deepEqual(h.writes, [
+    { ...note, openChoice: "Which chart comes first?" },
+  ]);
 });

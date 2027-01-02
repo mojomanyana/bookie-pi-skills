@@ -5,7 +5,11 @@ import {
   type RecallScope,
   type RecallState,
 } from "pi-bookie-core";
+import { MAX_LINE } from "./open-choice.js";
 
+/** One note links so many results. Of the plain test runs, only the latest: an earlier one says little. */
+const MAX_SOURCES = 60;
+const MAX_TEST_RUNS = 6;
 // A shell call is linked only when explicitly requested, never by delivery.
 const automaticKinds = ["research", "decision", "validation"] as const;
 export const evidenceKinds = [...automaticKinds, "command"] as const;
@@ -53,7 +57,7 @@ const hash = (v: unknown): v is string =>
 // Principal uses the full step label as part of a verification receipt's address.
 const stepLabel = (v: unknown): v is string =>
   typeof v === "string" &&
-  v.length <= 200 &&
+  v.length <= MAX_LINE &&
   v.trim().length > 0 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v) &&
   !containsDetectedSecret(v);
@@ -95,7 +99,7 @@ export function validEvidenceSelection(s: EvidenceSelection) {
     (s.evidenceCallIds === undefined ||
       (Array.isArray(s.evidenceCallIds) &&
         s.evidenceCallIds.length > 0 &&
-        s.evidenceCallIds.length <= 6 &&
+        s.evidenceCallIds.length <= MAX_SOURCES &&
         s.evidenceCallIds.every(id) &&
         new Set(s.evidenceCallIds).size === s.evidenceCallIds.length))
   );
@@ -232,6 +236,8 @@ type SelectionResult =
       status: "selected";
       sources: CheckpointEvidence[];
       missing: EvidenceKind[];
+      /** Earlier test runs, and beyond MAX_SOURCES earlier results as well, that the note does not list. */
+      leftOut: number;
     }
   | {
       status: "evidence-selection-needed";
@@ -248,7 +254,7 @@ export function selectCheckpointEvidence(
     selection.includeEvidence ?? (automatic ? automaticKinds : []);
   const exact = selection.evidenceCallIds ?? [];
   if (!requested.length && !exact.length)
-    return { status: "selected", sources: [], missing: [] };
+    return { status: "selected", sources: [], missing: [], leftOut: 0 };
   const sessionId = ctx.sessionManager.getSessionId();
   const branch = ctx.sessionManager.getBranch();
   const start = branch.findLastIndex(
@@ -261,7 +267,7 @@ export function selectCheckpointEvidence(
     status: "evidence-selection-needed",
     reason,
     candidates: candidates
-      .slice(-12)
+      .slice(-MAX_SOURCES)
       .map(({ kind, sessionId, callId, tool, status, role, verification }) => ({
         kind,
         sessionId,
@@ -272,9 +278,9 @@ export function selectCheckpointEvidence(
         ...(verification ? { verification } : {}),
       })),
   });
-  if (!id(sessionId) || start < 0 || branch.length - start > 2048)
+  if (!id(sessionId) || start < 0)
     return ambiguous(
-      "The current request cannot be identified in the bounded history. Reuse an existing checkpoint or save a summary with this evidence limit.",
+      "The current request cannot be identified in the history. Reuse an existing checkpoint or save a summary with this evidence limit.",
     );
   const calls = new Map<string, { name: string; args: unknown }>();
   const ownerRefs: unknown[] = [];
@@ -285,7 +291,7 @@ export function selectCheckpointEvidence(
   // Automatic matches use the current request only. The immediately preceding
   // request can offer candidates for an explicit follow-up. Older exact IDs
   // must still have their call and result on this permitted active branch.
-  for (const entry of branch.slice(-2048)) {
+  for (const entry of branch) {
     if (
       entry.type === "custom" &&
       ["scout-brief-v2", "scout-worker-brief-v2"].includes(entry.customType) &&
@@ -374,12 +380,32 @@ export function selectCheckpointEvidence(
       missing.push(kind);
     }
   }
-  if (sources.length > 6)
-    return ambiguous("Select up to six source receipts.", sources);
+  // The model has no field to choose sources with, so an automatic selection
+  // leaves out earlier test runs, and in a huge request the oldest of the kind that is there most often.
+  let leftOut = 0;
+  if (automatic && !exact.length) {
+    const drop = (source: CheckpointEvidence) => {
+      sources.splice(sources.indexOf(source), 1);
+      leftOut++;
+    };
+    sources
+      .filter(({ tool }) => tool === "bash")
+      .slice(0, -MAX_TEST_RUNS)
+      .forEach(drop);
+    while (sources.length > MAX_SOURCES) {
+      const [most] = requested
+        .map((kind) => sources.filter((source) => source.kind === kind))
+        .sort((a, b) => b.length - a.length);
+      drop(most![0]!);
+    }
+  }
+  if (sources.length > MAX_SOURCES)
+    return ambiguous(`Select up to ${MAX_SOURCES} source receipts.`, sources);
   return {
     status: "selected",
     sources: sources.sort((a, b) => a.callId.localeCompare(b.callId)),
     missing: missing.sort(),
+    leftOut,
   };
 }
 

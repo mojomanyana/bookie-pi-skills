@@ -7,6 +7,7 @@ import {
 } from "./vault-query-scan.js";
 import { createPathTracker, verifyTrackedPaths } from "./vault-filesystem.js";
 import { throwIfAborted } from "./vault-cancellation.js";
+import { DEFAULT_MAX_VAULT_CONCEPTS } from "./vault-limits.js";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 import { sourceFor, signalsFor, validationLimits } from "./query-source.js";
 import type {
@@ -100,8 +101,10 @@ function reference(r: Record<string, unknown>): Ref | undefined {
     ...(group ? { group } : {}),
   };
 }
-const limit = 1024;
-const linkLimit = 64;
+const limit = DEFAULT_MAX_VAULT_CONCEPTS;
+const linkLimit = 1_000;
+/** On how many others a statement may rest, and how long a chain of them may be. The answer names each. */
+const inputLimit = 100;
 const clean = (s: string) =>
   s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
 
@@ -120,7 +123,7 @@ function answer(
     "SELECT uid FROM activities WHERE uid=? AND applied<=? AND recorded<=?",
   );
   const successors = db.prepare(
-    "SELECT uid FROM activities WHERE parent=? AND applied<=? AND recorded<=? ORDER BY uid LIMIT 65",
+    "SELECT uid FROM activities WHERE parent=? AND applied<=? AND recorded<=? ORDER BY uid LIMIT 1001",
   );
   const available = (uid: string) =>
     allowed.get(uid, effective, known) ? nodes.get(uid) : undefined;
@@ -149,7 +152,7 @@ function answer(
   let ascents = 0,
     inspected = 0;
   function disclose(uid: string, depth: number): boolean {
-    if (depth > 12 || path.has(uid)) return false;
+    if (depth > inputLimit || path.has(uid)) return false;
     if (resolved.has(uid)) return true;
     let n = available(uid);
     if (!n) return false;
@@ -215,7 +218,7 @@ function answer(
   const checked = new Map<string, Source>();
   const visiting = new Set<string>();
   function visit(n: Node, depth: number): Gap | undefined {
-    if (depth > 12 || visiting.has(n.item.uid)) return "unavailable";
+    if (depth > inputLimit || visiting.has(n.item.uid)) return "unavailable";
     if (checked.has(n.item.uid)) return;
     visiting.add(n.item.uid);
     try {
@@ -261,7 +264,7 @@ function answer(
   const gap = visit(root, 0);
   if (gap) return { status: gap };
   checked.delete(root.item.uid);
-  if (checked.size > 12) return unavailable();
+  if (checked.size > inputLimit) return unavailable();
   return { status: "current", item: root.item, inputs: [...checked.values()] };
 }
 
@@ -345,7 +348,7 @@ export async function recallTimeline(
           c.sensitivityClassification === "declared" &&
           options.include({ ...signalsFor(c), source }) === true;
         const links = Array.isArray(meta.relations) ? meta.relations : [];
-        if (links.length > 32) {
+        if (links.length > linkLimit) {
           excessive = true;
           return;
         }
@@ -398,12 +401,7 @@ export async function recallTimeline(
         }
         if (request.knownAt === undefined && learned > now)
           expires = Math.min(expires, learned);
-        if (
-          c.sourcePath.length > 400 ||
-          clean(c.sourcePath) !== c.sourcePath ||
-          c.title.length > 240
-        )
-          safe = false;
+        if (clean(c.sourcePath) !== c.sourcePath) safe = false;
         const text = Array.from(clean(c.bodyText).slice(0, 962));
         const item: Claim = {
           uid: c.uid,

@@ -1,15 +1,22 @@
 import {
   archiveMemoryPath,
   containsDetectedSecret,
-  inspectConcept,
+  inspectConcepts,
   loadConcept,
+  maxTaskBundleBytes,
   recallVault,
   type ArchiveMemory,
   type ArchiveMemoryRecord,
   type ArchiveNoteLink,
   type ArchiveScope,
+  type InspectConceptSuccess,
 } from "pi-bookie-core";
-import { historyChoice, projectChoiceMetadata } from "./choice-answer.js";
+import {
+  choiceRecords,
+  historyChoice,
+  idForRecord,
+  projectChoiceMetadata,
+} from "./choice-answer.js";
 import type { ChoiceAccess } from "./dashboard-open-choices.js";
 
 type Source = { path: string; sourceHash: string };
@@ -21,7 +28,6 @@ export function archivedNoteAllowed(
 ) {
   const loaded = loadConcept(Buffer.from(note.sourceText), {
     file: note.path,
-    maxBytes: 32768,
   });
   const meta = loaded.ok ? loaded.concept.frontmatter.bookie : undefined;
   if (
@@ -66,8 +72,6 @@ export async function readArchiveMemory(
       for (const member of members) existing.tasks.add(member);
       return;
     }
-    if (requests.size >= 1024)
-      throw Error("Memory archive exceeds its record limit.");
     requests.set(key, { ref, tasks: new Set(members) });
   }
   for (const link of links) request(link, [link.taskId]);
@@ -79,7 +83,6 @@ export async function readArchiveMemory(
         maxResults: 1,
         maxExcerptBytes: 32,
         maxTotalTextBytes: 256,
-        maxTotalConceptBytes: 16 * 1024 * 1024,
         include(record) {
           if (!access.allows(record)) return false;
           request(record.source, []);
@@ -90,20 +93,37 @@ export async function readArchiveMemory(
     // include receives every matching source before the bounded display result.
     if (!scan.complete) limited = true;
   }
+  // Each look reads all notes, so one look brings everything that is asked for by then.
+  const notes = new Map<string, InspectConceptSuccess | undefined>();
+  const looked = new Set<string>();
+  async function read(path: string) {
+    if (!looked.has(path)) {
+      await access.assertCurrent();
+      const wanted = new Set<string>();
+      for (const { ref } of requests.values()) {
+        const id = idForRecord(access, ref.path, "note");
+        for (const other of [
+          ref.path,
+          ...(id ? choiceRecords(access, id) : []),
+        ])
+          if (!looked.has(other)) wanted.add(other);
+      }
+      const found = await inspectConcepts(access.root, wanted);
+      if (!found) limited = true;
+      for (const [other, note] of found ?? []) notes.set(other, note);
+      for (const other of wanted) looked.add(other);
+    }
+    return notes.get(path);
+  }
   async function capture(source: Visible, credit: Iterable<string>) {
     const current = captured.get(source.ref.path);
     if (current && current.sourceHash === source.ref.sourceHash) {
       current.tasks = [...new Set([...current.tasks, ...credit])].sort();
       return;
     }
-    await access.assertCurrent();
-    const note = await inspectConcept(
-      access.root,
-      { path: source.ref.path },
-      { maxContentBytes: 32768, maxTotalConceptBytes: 16 * 1024 * 1024 },
-    );
+    const note = await read(source.ref.path);
     if (
-      !note.ok ||
+      !note ||
       note.handling !== "ordinary" ||
       note.sourceTruncated ||
       note.source.sourceHash !== source.ref.sourceHash ||
@@ -114,7 +134,11 @@ export async function readArchiveMemory(
       return;
     }
     const choice = historyChoice(access, { ...note });
-    if (choice) {
+    if (
+      choice &&
+      (choice.kind !== "note" ||
+        choiceRecords(access, choice.id).some((path) => notes.has(path)))
+    ) {
       // An answer or a classification belongs to this task only through its
       // exact authorized question revision. Closed choices keep both records.
       try {
@@ -134,8 +158,8 @@ export async function readArchiveMemory(
       }
     }
     size += Buffer.byteLength(note.sourceText);
-    if (size > 8 * 1024 * 1024)
-      throw Error("Memory archive exceeds its byte limit.");
+    if (size > maxTaskBundleBytes)
+      throw Error("Memory archive exceeds its size limit.");
     captured.set(source.ref.path, {
       path: source.ref.path,
       sourceHash: source.ref.sourceHash,
@@ -165,7 +189,6 @@ export async function readArchiveMemory(
         maxResults: 1,
         maxExcerptBytes: 32,
         maxTotalTextBytes: 256,
-        maxTotalConceptBytes: 16 * 1024 * 1024,
         include(record) {
           if (
             access.allows(record) &&

@@ -1042,3 +1042,60 @@ test("evidence capture checks trusted authority inside the lock before publicati
     await noCaptureTemporaries(root);
   }
 });
+
+test("a limit or a number of tokens is no secret; every other value of a token stays a credential", () => {
+  for (const setting of [
+    "max_tokens: 4096",
+    "max tokens: 4096",
+    "maxTokens = 4096",
+    '{"max_tokens":4096,"temperature":0.2}',
+    "token_limit=4096",
+    "tokenLimit: 8000",
+    "max_tokens: 4,096",
+    "max_output_tokens: 64000",
+    "context window tokens: 200000",
+    "token budget: 8k",
+    "tokens_per_minute: 30000",
+    "max_tokens: 4096-8192",
+    "We call the model with max_tokens: 4096 and temperature: 0.2.",
+    "max_tokens: 4096\n2. The next point",
+    "We set max_tokens: 4096 for gpt-4o summaries.",
+    "max_tokens: 2000 (model gpt-4.1-mini)",
+    "max_tokens: 4096, set in src/llm/client2.ts",
+    "maxTokens: 4096 and retry after 2h",
+    // How many tokens there are is no key either.
+    "tokens: 128k",
+    "token_size: 32",
+    "tokens: 1048576",
+  ])
+    assert.equal(containsDetectedSecret(setting), false, setting);
+  for (const secret of [
+    "tokens: 48291034",
+    "tokens: 123456 789012",
+    "token: 123456",
+    "API tokens: 48291034 for the staging gateway.",
+    "Backup tokens: 48291034 57120983 for the admin login.",
+    "Door tokens: 1,hunter2realsecret for staging.",
+    "Tokens: 2, staging kT9vQ2xLw7 and live pB4mZ8rNc1.",
+    "recovery_tokens: 48291034",
+    "user_tokens: 7391028456",
+    // The name alone is not enough,
+    "max_tokens: 739102845611",
+    "max_tokens: 48291034 57120983",
+    "max_tokens: 1,hunter2realsecret",
+    "max_tokens: 2, staging kT9vQ2xLw7",
+    "max_tokens: kT9vQ2xLw7",
+    "max_tokens: 4096abcdef99",
+    // every word of it counts,
+    "max_api_tokens: 48291034",
+    "new tokens: 48291034",
+    // and a setting does not cover what follows it.
+    "max_tokens: 4096\nAPI tokens: 48291034",
+    "max_tokens: 4096 and password: hunter",
+  ])
+    assert.equal(containsDetectedSecret(secret), true, secret);
+  // One long line of settings stays cheap: each of them reads only what follows it.
+  const started = performance.now();
+  assert.equal(containsDetectedSecret("max_tokens: 4 ".repeat(20_000)), false);
+  assert.ok(performance.now() - started < 2_000);
+});

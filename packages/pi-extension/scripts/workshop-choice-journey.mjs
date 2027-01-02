@@ -5,19 +5,11 @@ import assert from "node:assert/strict";
 const materials = {
   title: "Map Room materials",
   summary: "Workshop brief: practise finding places with grid references.",
-  openChoice: "Which map should participants use?",
-  choiceOptions: [
-    "Topographic sheet",
-    "Street atlas",
-    "Transit map",
-    "Trail map",
-  ],
-  choiceRecommendation: {
-    option: "Street atlas",
-    reason: "An indexed atlas gives each pair a grid-reference exercise.",
-    evidence: "practise finding places with grid references",
-  },
+  // This wording alone makes the dashboard offer both alternatives as answers.
+  openChoice:
+    "Which map should participants use (Topographic sheet vs. Street atlas)?",
 };
+const alternatives = ["Topographic sheet", "Street atlas"];
 const chartQuestion =
   "Which chart: the StarDome foldout or a local planisphere?";
 const ownAnswer = "Borrow the library's tactile chart.";
@@ -31,11 +23,19 @@ export function choiceTurn(prompt, results, { call, say, text }) {
         : undefined;
   if (clue) {
     // The clue is ordinary answer wording, not a stored title, path or UID.
+    // An offered answer also stands in the question of its note, a typed one only in the receipt.
     if (!results.length) return call("bookie_search", { query: clue });
     const search = JSON.parse(text(results[0].content)).result;
     assert.equal(search.complete, true);
-    assert.equal(search.results.length, 1);
-    const hit = search.results[0];
+    assert.deepEqual(
+      search.results
+        .map((r) => /\/(note|answer)-/.exec(r.source.path)?.[1])
+        .sort(),
+      clue === "atlas" ? ["answer", "note"] : ["answer"],
+    );
+    const hit = search.results.find((r) => r.source.path.includes("/answer-"));
+    for (const { choiceResolution } of search.results)
+      assert.deepEqual(choiceResolution, hit.choiceResolution);
     assert.equal(hit.choiceResolution?.status, "answered");
     assert.ok(hit.choiceResolution.question);
     if (results.length === 1)
@@ -104,13 +104,10 @@ export async function pressChoice(command, connection, controls, render) {
   const picker = screen.picker;
   assert.equal(picker?.phase, "options", picker?.error);
   const frame = draw();
-  const expected = command === "custom" ? [] : materials.choiceOptions;
+  const expected = command === "custom" ? [] : alternatives;
   assert.deepEqual(picker.detail.options, expected);
-  if (expected.length) {
-    assert.ok(frame.includes("Recommended"));
-    assert.ok(frame.includes(materials.choiceRecommendation.reason));
-    assert.ok(frame.includes(materials.choiceRecommendation.evidence));
-  } else assert.equal(picker.detail.recommendation, undefined);
+  for (const option of expected) assert.ok(frame.includes(option));
+  assert.equal(picker.detail.recommendation, undefined);
   const downCount =
     command === "later" ? expected.length + 1 : command === "pick" ? 1 : 0;
   for (let i = 0; i < downCount; i++) controls.key("down");
@@ -176,15 +173,9 @@ export async function verifyAnswers({
   await fresh();
   await visible([chartQuestion]);
   await host.session.prompt("Recall our Map Room materials decision.");
-  assert.equal(
-    text(host.session.messages.at(-1).content),
-    materials.choiceOptions[1],
-  );
+  assert.equal(text(host.session.messages.at(-1).content), alternatives[1]);
   await host.session.prompt("What did we decide about the atlas?");
-  assert.equal(
-    text(host.session.messages.at(-1).content),
-    materials.choiceOptions[1],
-  );
+  assert.equal(text(host.session.messages.at(-1).content), alternatives[1]);
   await visible([chartQuestion]);
   await press("custom", "saved");
   await fresh();
@@ -200,7 +191,7 @@ export async function verifyAnswers({
     answerTermRecall:
       "supplied and typed answers found without known titles or IDs",
     decideLater: "both choices stayed open",
-    selectedAnswer: materials.choiceOptions[1],
+    selectedAnswer: alternatives[1],
     writtenAnswer: ownAnswer,
     freshSessions: 3,
     attentionRequests: 0,

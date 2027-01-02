@@ -1,6 +1,7 @@
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { containsDetectedSecret } from "pi-bookie-core";
+import { quickToParse } from "./untrusted-text.js";
 
 const domainLabel = /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/iu;
 const localSuffix =
@@ -46,24 +47,22 @@ export function isDeliveryUrl(value: unknown): value is string {
   );
 }
 
-function hasBareLink(value: string, url: string) {
-  for (const match of value.matchAll(
-    /(?:^|[\s("'“‘])(https:\/\/[^\s<>"“”‘’']+)/gu,
-  )) {
-    if (match[1]!.replace(/[.,;:!?)\]}]+$/u, "") === url) return true;
-  }
-  return false;
-}
+/** The marks behind a link belong to the sentence. The look back keeps a long row of them from being tried from each one. */
+const withoutMarks = (link: string) =>
+  link.replace(/(?<![.,;:!?*)\]}])[.,;:!?*)\]}]+$/u, "");
 
-export function mentionsDeliveryUrl(text: string, url: string): boolean {
-  if (!isDeliveryUrl(url) || text.length > 65536 || !text.includes(url))
-    return false;
-  // Limit parser work on pathological nesting (a short string can contain
-  // thousands of list markers). A normal handoff usually has a few links.
-  if ((text.match(/[*.#_+>\-=()[\]\x60]/gu)?.length ?? 0) > 512) return false;
+/** For a text that is too much for the parser: every link in it, also one in an example. */
+const allLinks = (text: string) =>
+  new Set(
+    text.match(/https:\/\/[^\s<>()[\]|\x60"“”‘’']+/gu)?.map(withoutMarks),
+  );
+
+/** The links that a reader of this text sees. */
+export function linksIn(text: string): Set<string> {
+  if (!quickToParse(text)) return allLinks(text);
+  const links = new Set<string>();
   const references = new Set<string>();
   const definitions = new Map<string, string>();
-  let found = false;
   function inspect(node: Nodes): string {
     switch (node.type) {
       case "definition":
@@ -74,7 +73,7 @@ export function mentionsDeliveryUrl(text: string, url: string): boolean {
         references.add(node.identifier);
         break;
       case "link":
-        if (node.url === url) found = true;
+        links.add(node.url);
         break;
       case "text":
         return node.value;
@@ -87,7 +86,10 @@ export function mentionsDeliveryUrl(text: string, url: string): boolean {
         ) {
           const plain = node.children.map(inspect).join("");
           if (node.type === "paragraph" || node.type === "heading") {
-            if (hasBareLink(plain, url)) found = true;
+            for (const match of plain.matchAll(
+              /(?:^|[\s("'“‘])(https:\/\/[^\s<>"“”‘’']+)/gu,
+            ))
+              links.add(withoutMarks(match[1]!));
           } else return plain;
         }
     }
@@ -96,8 +98,12 @@ export function mentionsDeliveryUrl(text: string, url: string): boolean {
   }
   try {
     inspect(fromMarkdown(text));
-    return found || [...references].some((id) => definitions.get(id) === url);
+    for (const id of references) links.add(definitions.get(id) ?? "");
+    return links;
   } catch {
-    return false;
+    return allLinks(text);
   }
 }
+
+export const mentionsDeliveryUrl = (text: string, url: string) =>
+  isDeliveryUrl(url) && linksIn(text).has(url);

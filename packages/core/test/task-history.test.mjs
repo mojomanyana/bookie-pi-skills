@@ -48,6 +48,36 @@ test("task selection, read-only recovery and duplicate observation receipts", as
   assert.equal((await reopened.project(selectedAgain)).observations, 1);
 });
 
+test("each step of the task store asks for permission once, just before it opens the database", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "bookie-history-permission-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vault = path.join(root, "vault");
+  await mkdir(vault, { mode: 0o700 });
+  let asked = 0,
+    allowed = true;
+  const history = await openTaskHistory({
+    vault,
+    projectId: "PRJ-00000000000000000000000000",
+    assertCurrent: async () => {
+      asked++;
+      if (!allowed) throw Error("revoked");
+    },
+  });
+  assert.equal(await history.selected(), undefined);
+  allowed = false;
+  await assert.rejects(history.selected(), /revoked/, "nothing stored yet");
+  allowed = true;
+  const task = await history.selectNew("Ticket A");
+  asked = 0;
+  assert.deepEqual(await history.selected(), task);
+  assert.equal(asked, 1);
+  allowed = false;
+  await assert.rejects(history.selected(), /revoked/);
+  await assert.rejects(history.selectNew("Ticket B"), /revoked/);
+  allowed = true;
+  assert.deepEqual(await history.selected(), task);
+});
+
 test("checkpoint worker uses immutable captured bytes and retains explicit missing paths", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "bookie-snapshot-"));
   t.after(() => rm(root, { recursive: true, force: true }));

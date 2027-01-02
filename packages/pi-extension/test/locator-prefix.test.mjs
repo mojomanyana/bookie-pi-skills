@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { createBookieContextFilter } from "../dist/context-filter.js";
+
+// Director's part is only there when it took over a next action.
+const forms = [(v) => v, ({ status, readBack }) => ({ status, readBack })];
 
 function fake() {
   const hooks = new Map(),
@@ -38,7 +42,7 @@ function fake() {
     messages.push(m);
   }
   const invoke = async () =>
-    (await hooks.get("context")({ messages })).messages;
+    (await hooks.get("context_with_system")({ messages })).messages;
   return {
     f,
     put,
@@ -75,19 +79,39 @@ test("seven independent save locators preserve every preceding result and the ex
   x.emit("model_select");
   assert.ok((await x.exec()).every((v) => !v));
 });
-test("eight locators and eight full bodies are separate hard bounds", async () => {
-  const x = fake();
-  for (let n = 0; n < 8; n++) {
-    x.put();
-    x.put(true);
+test("sixty-four locators and sixty-four full bodies are separate hard bounds", async () => {
+  for (const form of forms) {
+    const x = fake();
+    for (let n = 0; n < 64; n++) {
+      x.put();
+      x.put(true, form);
+    }
+    assert.deepEqual(await x.exec(), Array(128).fill(true));
+    x.put(true, form);
+    const result = await x.exec();
+    // The sixty-fifth save retires the thirty-two oldest together.
+    assert.deepEqual(
+      [1, 3, 61, 63, 65].map((n) => result[n]),
+      [false, false, false, false, true],
+    );
+    assert.equal(result.filter(Boolean).length, 129 - 32);
+    x.emit("session_shutdown");
+    assert.ok((await x.exec()).every((v) => !v));
   }
-  assert.deepEqual(await x.exec(), Array(16).fill(true));
-  x.put(true);
-  const result = await x.exec();
-  assert.equal(result[1], false);
-  assert.equal(result.filter(Boolean).length, 16);
-  x.emit("session_shutdown");
-  assert.ok((await x.exec()).every((v) => !v));
+});
+test("saves after the sixty-fourth do not rewrite an older message every time", async () => {
+  for (const form of forms) {
+    const x = fake();
+    let sent = [],
+      rewrites = 0;
+    for (let n = 0; n < 96; n++) {
+      x.put(true, form);
+      const next = await x.invoke();
+      if (!isDeepStrictEqual(next.slice(0, sent.length), sent)) rewrites++;
+      sent = next;
+    }
+    assert.equal(rewrites, 1);
+  }
 });
 test("only exact, bounded, non-content immediate save locators get reserved space", async () => {
   for (const change of [
@@ -109,13 +133,16 @@ test("only exact, bounded, non-content immediate save locators get reserved spac
     (v) => ({ ...v, readBack: { ...v.readBack, body: "demo" } }),
     (v) => ({ ...v, director: { ...v.director, version: 0 } }),
     (v) => ({ ...v, director: { ...v.director, state: "arbitrary" } }),
+    (v) => ({ ...v, director: null }),
+    ({ status, readBack }) => ({ status, readBack, nextStep: "demo" }),
+    ({ status, readBack }) => ({ status, readBack: { ...readBack, body: "" } }),
   ]) {
     const x = fake();
-    for (let n = 0; n < 8; n++) x.put();
+    for (let n = 0; n < 64; n++) x.put();
     x.put(true, change);
     const result = await x.exec();
     assert.equal(result[0], false);
-    assert.equal(result.filter(Boolean).length, 8);
+    assert.equal(result.filter(Boolean).length, 64);
   }
 });
 test("a replacement call or reset during disclosure scrubs the whole pending replay", async () => {

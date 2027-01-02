@@ -10,7 +10,7 @@ import {
   containsDetectedSecret,
 } from "pi-bookie-core";
 import { isScoutCheckpointEvidence } from "./checkpoint-evidence.js";
-import { activitySections, validOpenChoice } from "./open-choice.js";
+import { activitySections, MAX_TITLE, validOpenChoice } from "./open-choice.js";
 import type { createManagedMemory } from "./managed-memory.js";
 import { enclosingBinding } from "./managed-vault.js";
 import {
@@ -92,11 +92,7 @@ async function read(
     "activities",
     "note-" + note + ".md",
   );
-  const item = await inspectConcept(
-    ticket.root,
-    { path },
-    { maxContentBytes: 32000 },
-  );
+  const item = await inspectConcept(ticket.root, { path });
   if (
     !item.ok ||
     item.type !== "Activity" ||
@@ -123,7 +119,7 @@ async function read(
   if (
     !validOpenChoice(nextAction) ||
     typeof title !== "string" ||
-    title.length > 240 ||
+    title.length > MAX_TITLE ||
     /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(title) ||
     containsDetectedSecret(title)
   )
@@ -168,9 +164,9 @@ async function read(
           .map((x) => hash([x.sessionId, x.callId]))
       : [],
     research: Array.isArray(bookie.checkpoint_evidence)
-      ? bookie.checkpoint_evidence
-          .filter((x) => object(x) && x.kind === "research")
-          .slice(0, 6)
+      ? bookie.checkpoint_evidence.filter(
+          (x) => object(x) && x.kind === "research",
+        )
       : [],
   };
 }
@@ -471,7 +467,7 @@ export function registerFollowUp(
         const scope = workScope(source.root, other.scope.project.uid);
         const rows = inspect(scope, source.at);
         if (!rows.length) return;
-        if (rows.length > 10 || typeof ctx.ui.select !== "function")
+        if (rows.length > 100 || typeof ctx.ui.select !== "function")
           throw unavailable();
         const labels = ["Keep projects separate"];
         const choices = [];

@@ -14,6 +14,10 @@ Order by the recorded `bookie.occurred_at` timestamp, falling back to `generated
 
 Managed recall defaults to ten results and accepts a limit of 1–50. A host-owned visibility predicate applies current project/class/suppression policy before counting and bounded top-K selection; it is not a tool argument. Snapshot rechecks and choice-resolution checks still run before output. The adapter exposes the effective limit, visible match count, scan completeness, result truncation and text truncation. A capped or incompletely resolved response is not a complete search; clipped excerpts require exact reads before judging their contents. Hidden records must neither consume visible result slots nor appear in match counts.
 
+## Amendment for pi-bookie 1.6.0-v4.3
+
+`bookie_search` offers the model the modes `search`, `candidates` and `recent`. It no longer offers `mode=exact`, a vault path or filters. The core functions `searchVault` and `recallVault` keep all of them. A page has at most 50 results and `offset` leads to the next one. In a long note the excerpt shows the place of the match instead of the beginning ([ADR-0032](0032-limits-for-faults.md)).
+
 ## Boundaries and delivery
 
 There is no shared retrieval service, indexing, broad vault discovery, folder migration, automatic scope change, new permission source, provider call or model-generated search expansion. Existing canonical records require no migration. Core's new additive export requires a future paired core release and updated exact `pi-bookie` dependency; development version pins do not make that API available in published 0.1.0.

@@ -27,6 +27,10 @@ The handler also returned `systemPrompt`. Pi 1.6 treats that as a forced prompt 
 - A model that needs the detailed choice guidance must read it from the declarations, a search result or the skill. Model behaviour with the shorter text is not measured.
 - Authority is unchanged: no permission, validation, disclosure or receipt rule changes. The search result gains one fixed field only when choice metadata is present.
 
+## Amendment for pi-bookie 1.6.0-v4.3
+
+The guidance is now three sentences: saved notes are history to be checked against the current files and request; a decision or fact worth keeping is saved once, without personal or secret data; a correction names the corrected notes in `replaces`. Delivery saves, read-back and choices are described in the tool declarations and the `bookie-continuity` skill. `bookie_remember` no longer has the parameters `choiceOptions` and `choiceRecommendation`: a question worded "Should … use X, or Y?" or "Which … (X vs. Y)?" offers X and Y as answers.
+
 ## Rollback
 
 Revert the commit: the previous text and the returned `systemPrompt` come back. No stored data changes.

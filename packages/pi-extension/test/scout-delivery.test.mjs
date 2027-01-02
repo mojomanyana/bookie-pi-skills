@@ -35,7 +35,31 @@ test("Scout delivery candidates are unique cited public source locators, without
   assert.deepEqual(scoutDeliveryUrls(worker()), [url]);
 });
 
-test("withheld and incomplete worker results, malformed structure and excessive arrays yield no delivery candidates", () => {
+test("a long brief gives all its links", () => {
+  const data = worker();
+  const links = Array.from({ length: 300 }, (_, n) => ({
+    id: `s-${n}-${"long".repeat(20)}`,
+    locator: `https://web.dev/learn/part-${n}`,
+    sha256: sha,
+  }));
+  data.result.sources = links;
+  data.result.brief.findings = Array.from({ length: 60 }, (_, n) => ({
+    status: "supported",
+    citations: links
+      .slice(n * 5, n * 5 + 5)
+      .map(({ id: sourceId, locator, sha256 }) => ({
+        sourceId,
+        locator,
+        sha256,
+      })),
+  }));
+  assert.deepEqual(
+    scoutDeliveryUrls(data),
+    links.map(({ locator }) => locator),
+  );
+});
+
+test("withheld and incomplete worker results and malformed structure yield no delivery candidates", () => {
   for (const edit of [
     (d) => {
       d.outputWithheld = true;
@@ -53,15 +77,13 @@ test("withheld and incomplete worker results, malformed structure and excessive 
       d.result.brief.version = 2;
     },
     (d) => {
-      d.result.sources = Array(65).fill(d.result.sources[0]);
+      d.result.sources = [d.result.sources[0], d.result.sources[0]];
     },
     (d) => {
-      d.result.brief.findings = Array(21).fill(d.result.brief.findings[0]);
+      d.result.brief.findings = d.result.brief.findings[0];
     },
     (d) => {
-      d.result.brief.findings[0].citations = Array(5).fill(
-        d.result.brief.findings[0].citations[0],
-      );
+      d.result.brief.findings[0].citations = "course";
     },
   ]) {
     const data = worker();

@@ -18,7 +18,7 @@ Pi does not activate `tool_search` or `codemode` by default, so a deferred tool 
    - a non-error `bookie_search` or `bookie_read` result, which declares `bookie_reference_read` and `bookie_task_history`;
    - a tool result produced by one of them, including a nested call another tool made (a specialist's proposal through Daddy's proxy declares `bookie_propose_memory` for the coordinator);
    - on session start and before each prompt, the same rules applied to the current branch, including recorded `nestedCalls`, so a resumed session declares what it already needed.
-   Pi 1.6 declares a newly activated tool in a system message appended before the next request; the first request's declarations are not rewritten, so the cached prefix stays valid.
+   Pi 1.6 declares a newly activated tool in a system message appended before the next request; the first request's declarations are not rewritten, so the cached prefix stays valid. This also needs Bookie's filter for its own results to run on `context_with_system`: when a `context` hook returns a changed list, Pi moves all later declarations to the front of the request.
 3. Tool descriptions keep only behavior the schema cannot express. Field limits live in `maxLength`/`anyOf`; runtime validation remains authoritative and its fixed error text names the limits after a rejection.
 
 ## Consequences
@@ -27,6 +27,10 @@ Pi does not activate `tool_search` or `codemode` by default, so a deferred tool 
 - A model that needs a deferred tool without any of the triggers above cannot see it in that request. The skill text names every contextual tool so loading it is enough; asking for the tool by name also works.
 - Authority is unchanged: trust, disclosure and approval are still checked when a tool runs. Untrusted retrieved text can cause a declaration, but only of a tool that was always declared before this change.
 - Other deferred Bookie tools (`bookie_write`, `bookie_validate`, `bookie_export`, `bookie_context_prepare`, `bookie_context_read`) keep their existing reach: callable by other tools, declared only through `tool_search` or `codemode` when the operator enables them.
+
+## Amendment for pi-bookie 1.6.0-v4.3
+
+Only `bookie_search` and `bookie_remember` stay declared from the first request. `bookie_read` is declared with the first project reminder, because it names the paths of notes, and after a successful lookup. `bookie_checkpoint` joins the contextual tools. A lookup no longer declares `bookie_reference_read` and `bookie_task_history`; the other rules of point 2 still do.
 
 ## Rollback
 

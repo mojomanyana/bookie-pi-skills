@@ -126,7 +126,7 @@ export async function ownerHint(
       nextStep:
         "Director owns this reference. Use director_work " +
         JSON.stringify(step) +
-        ". Use mode=search for a fresh word search or mode=exact for literal text.",
+        ". Use bookie_search with mode=search for a fresh word search.",
       accept() {
         if (phase === "empty" && paired && key && source)
           receipts.set(key, { stamp, current: source });

@@ -65,7 +65,13 @@ async function fixture(t) {
   });
   const emit = async (name, event = {}) => {
     let last;
-    for (const f of handlers.get(name) || []) last = await f(event, ctx);
+    for (const f of handlers.get(name) || []) {
+      const result = await f(event, ctx);
+      if (result === undefined) continue;
+      last = result;
+      // Like Pi, give the next handler the list that this one returned.
+      if (result.messages) event = { ...event, messages: result.messages };
+    }
     return last;
   };
   await emit("session_start");
@@ -256,6 +262,16 @@ test("saved Scout source registers without a body and reopens in a new session w
   await assert.rejects(f.call("bookie_reference_read", args), /stale/);
 });
 
+const allowProducer = (f) =>
+  f.commands.get("bookie-context").handler("producer", {
+    ...f.ctx,
+    hasUI: true,
+    ui: {
+      notify() {},
+      confirm: async () => true,
+      select: async (_, choices) => choices[0],
+    },
+  });
 function bridge(f, text = "Synthetic retained result") {
   f.events.set("pi-daddy:operation-artifacts:v1", async (request) => {
     await request.authorize?.();
@@ -440,7 +456,7 @@ test("no-shell context consumers retain references only and refuse stale or rest
     f.call("bookie_context_read", { bundleId: rebuilt.bundleId }),
     /stale/,
   );
-  const history = await f.emit("context", {
+  const history = await f.emit("context_with_system", {
     messages: [
       {
         role: "toolResult",
@@ -454,7 +470,7 @@ test("no-shell context consumers retain references only and refuse stale or rest
     ],
   });
   assert.ok(!JSON.stringify(history).includes("PRIVATE"));
-  const restored = await f.emit("context", {
+  const restored = await f.emit("context_with_system", {
     messages: [
       {
         role: "toolResult",
@@ -666,14 +682,14 @@ test("context restoration withholds earlier outputs when a later aggregate check
   filter.remember("two", messages[1], async () => {
     allowed = false;
   });
-  const changed = await handlers.get("context")({ messages });
+  const changed = await handlers.get("context_with_system")({ messages });
   assert.ok(!JSON.stringify(changed).includes("PROTECTED"));
   allowed = true;
   filter.remember("one", messages[0], async () => {});
   filter.remember("two", messages[1], async () =>
     handlers.get("model_select")(),
   );
-  const reset = await handlers.get("context")({ messages });
+  const reset = await handlers.get("context_with_system")({ messages });
   assert.ok(!JSON.stringify(reset).includes("PROTECTED"));
 });
 
@@ -706,7 +722,7 @@ test("ordinary history only exposes arguments with the validated Bookie result",
   const messages = [{ role: "assistant", content: [text, call, other] }, reply];
   const saved = structuredClone(messages);
   const run = async () =>
-    (await handlers.get("context")({ messages })).messages;
+    (await handlers.get("context_with_system")({ messages })).messages;
   const closed = async () => {
     const hidden = await run();
     assert.doesNotMatch(JSON.stringify(hidden), /PRIVATE/);
@@ -729,8 +745,9 @@ test("ordinary history only exposes arguments with the validated Bookie result",
     { ...reply, content: [{ type: "text", text: "OLD RESULT" }] },
     ...messages,
   ];
-  const combined = (await handlers.get("context")({ messages: history }))
-    .messages;
+  const combined = (
+    await handlers.get("context_with_system")({ messages: history })
+  ).messages;
   assert.doesNotMatch(JSON.stringify(combined), /OLD/);
   assert.equal(combined[2], messages[0]);
   handlers.get("model_select")();
@@ -766,7 +783,7 @@ test("single-result context revalidates once per request without retaining valid
     if (!allowed) throw Error("revoked");
   });
   for (let request = 1; request <= 2; request++) {
-    const result = await handlers.get("context")({
+    const result = await handlers.get("context_with_system")({
       messages: [message, ordinary],
     });
     assert.deepEqual(result.messages[0].content, message.content);
@@ -775,7 +792,9 @@ test("single-result context revalidates once per request without retaining valid
     assert.equal(calls, request, "exactly one fresh validation per request");
   }
   allowed = false;
-  const refused = await handlers.get("context")({ messages: [message] });
+  const refused = await handlers.get("context_with_system")({
+    messages: [message],
+  });
   assert.equal(calls, 3, "later requests must revalidate authority");
   assert.ok(!JSON.stringify(refused).includes("PROTECTED"));
 });
@@ -814,7 +833,9 @@ test("single-result context withholds rejection and lifecycle reset during valid
         await release.promise;
         if (!allowed) throw Error("PROTECTED PRIVATE CAUSE");
       });
-      const pending = handlers.get("context")({ messages: [message] });
+      const pending = handlers.get("context_with_system")({
+        messages: [message],
+      });
       await entered.promise;
       if (action === "reject") allowed = false;
       else handlers.get(action)();
@@ -850,7 +871,7 @@ test("a later failed context validator withholds the earlier sole successful res
     await Promise.resolve();
     throw Error("PROTECTED PRIVATE CAUSE");
   });
-  const result = await handlers.get("context")({ messages });
+  const result = await handlers.get("context_with_system")({ messages });
   assert.deepEqual(calls, ["valid", "rejected"]);
   assert.ok(!JSON.stringify(result).includes("PROTECTED"));
 });
@@ -877,12 +898,14 @@ test("a rejected historical ticket cannot poison a later fresh authorized read",
     throw Error("private old-source cause");
   });
   filter.remember("fresh-one", first, async () => {});
-  const refused = await handlers.get("context")({ messages: [old, first] });
+  const refused = await handlers.get("context_with_system")({
+    messages: [old, first],
+  });
   assert.ok(!JSON.stringify(refused).includes("OLD BODY"));
   assert.ok(!JSON.stringify(refused).includes("FRESH ONE"));
   const second = message("fresh-two", "FRESH TWO");
   filter.remember("fresh-two", second, async () => {});
-  const recovered = await handlers.get("context")({
+  const recovered = await handlers.get("context_with_system")({
     messages: [old, first, second],
   });
   assert.ok(!JSON.stringify(recovered).includes("OLD BODY"));
@@ -923,7 +946,7 @@ test("canonical read search validation and context survive producer metadata wit
     }),
   );
   const { result } = await register(f);
-  const history = await f.emit("context", { messages });
+  const history = await f.emit("context_with_system", { messages });
   for (let i = 0; i < messages.length; i++)
     assert.deepEqual(history.messages[i].content, messages[i].content);
   const read = parsed(
@@ -969,7 +992,7 @@ test("canonical read search validation and context survive producer metadata wit
     }),
     /stale/,
   );
-  const revoked = await f.emit("context", { messages });
+  const revoked = await f.emit("context_with_system", { messages });
   assert.doesNotMatch(JSON.stringify(revoked), /Fixture task/);
 });
 
@@ -993,9 +1016,13 @@ test("aggregate rejection retires only the failed history entry for the next req
     if (++calls > 1) throw Error("private cause");
   });
   filter.remember("fresh", fresh, async () => {});
-  const first = await handlers.get("context")({ messages: [old, fresh] });
+  const first = await handlers.get("context_with_system")({
+    messages: [old, fresh],
+  });
   assert.doesNotMatch(JSON.stringify(first), /BODY/);
-  const next = await handlers.get("context")({ messages: [old, fresh] });
+  const next = await handlers.get("context_with_system")({
+    messages: [old, fresh],
+  });
   assert.doesNotMatch(JSON.stringify(next.messages[0]), /BODY old/);
   assert.deepEqual(next.messages[1].content, fresh.content);
 });
@@ -1031,14 +1058,14 @@ test("failed history retirement preserves a replacement remembered during valida
         }
       });
       filter.remember("other", other, async () => {});
-      const pending = handlers.get("context")({
+      const pending = handlers.get("context_with_system")({
         messages: phase === "initial" ? [old] : [old, other],
       });
       await entered.promise;
       filter.remember("same", replacement, async () => {});
       release.resolve();
       assert.doesNotMatch(JSON.stringify(await pending), /BODY/);
-      const next = await handlers.get("context")({
+      const next = await handlers.get("context_with_system")({
         messages: [old, replacement],
       });
       assert.doesNotMatch(JSON.stringify(next.messages[0]), /OLD BODY/);
@@ -1068,6 +1095,9 @@ test("producer bodies retain registry currentness during the owner read", async 
     // the consumer must independently reject the returned body on its final check.
     await owner({ ...request, authorize: undefined });
   });
+  // On a busy computer the registration takes longer than Bookie waits for an
+  // owner. The refusal must come from the final check, not from that limit.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   await assert.rejects(
     f.call("bookie_reference_read", {
       registrationId: result.registrationId,
@@ -1075,7 +1105,7 @@ test("producer bodies retain registry currentness during the owner read", async 
     }),
     (error) => {
       assert.doesNotMatch(error.message, /PRIVATE PRODUCER BODY/);
-      assert.match(error.message, /denied|unavailable|withheld/);
+      assert.match(error.message, /denied/);
       return true;
     },
   );
@@ -1136,12 +1166,16 @@ test("bounded Pi export returns real selected JSONL and rechecks disclosure on r
     content: result.content,
   };
   assert.match(
-    JSON.stringify(await f.emit("context", { messages: [message] })),
+    JSON.stringify(
+      await f.emit("context_with_system", { messages: [message] }),
+    ),
     /Completed alongside/,
   );
   await register(f);
   assert.match(
-    JSON.stringify(await f.emit("context", { messages: [message] })),
+    JSON.stringify(
+      await f.emit("context_with_system", { messages: [message] }),
+    ),
     /Completed alongside/,
     "metadata-only registration leaves canonical export usable",
   );
@@ -1151,14 +1185,16 @@ test("bounded Pi export returns real selected JSONL and rechecks disclosure on r
       "\nCurrent body amendment\n",
   );
   assert.match(
-    JSON.stringify(await f.emit("context", { messages: [message] })),
+    JSON.stringify(
+      await f.emit("context_with_system", { messages: [message] }),
+    ),
     /Completed alongside/,
     "permitted old committed body survives current body edits",
   );
   await f.commands
     .get("bookie-context")
     .handler("off", { ...f.ctx, hasUI: true });
-  const replay = await f.emit("context", { messages: [message] });
+  const replay = await f.emit("context_with_system", { messages: [message] });
   assert.doesNotMatch(JSON.stringify(replay), /Completed alongside/);
   await assert.rejects(f.call("bookie_export", args), /denied/);
 });
@@ -1183,7 +1219,9 @@ test("bounded Pi export hides unselected preflight diagnostics and refuses repla
     original.replace('"sensitivity":"public"', '"sensitivity":"internal"'),
   );
   assert.doesNotMatch(
-    JSON.stringify(await f.emit("context", { messages: [message] })),
+    JSON.stringify(
+      await f.emit("context_with_system", { messages: [message] }),
+    ),
     /Completed alongside/,
   );
   await writeFile(path, original);
@@ -1509,6 +1547,72 @@ test("one active delivery keeps its sources with an undeclared checkpoint and an
   assert.equal(deliveryForCheckpoint(ctx, "Progress"), undefined);
 });
 
+test("a long request keeps every source except old test runs, and says how many of those there are", () => {
+  const entries = [{ type: "message", message: { role: "user" } }];
+  const ctx = {
+    cwd: "/project",
+    model: { provider: "fixture", id: "subject" },
+    sessionManager: {
+      getSessionId: () => "session-123",
+      getBranch: () => entries,
+    },
+  };
+  const calls = [
+    ["research", "research_brief", {}],
+    ["architect", "delegate", { agent: "architect" }],
+    ...Array.from({ length: 25 }, (_, i) => [
+      "review-" + String(i).padStart(2, "0"),
+      "delegate",
+      { agent: "review" },
+    ]),
+    // A day of work in one request.
+    ...Array.from({ length: 1_500 }, (_, i) => [
+      "read-" + i,
+      "read",
+      { path: "file" },
+    ]),
+    ...Array.from({ length: 7 }, (_, i) => [
+      "test-" + i,
+      "bash",
+      { command: "npm test" },
+    ]),
+  ];
+  for (const [id, name, args] of calls)
+    entries.push(
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          provider: "fixture",
+          model: "subject",
+          content: [{ type: "toolCall", id, name, arguments: args }],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "toolResult", toolCallId: id, toolName: name },
+      },
+    );
+  const selected = selectCheckpointEvidence(ctx, {}, true);
+  assert.equal(selected.status, "selected");
+  assert.deepEqual(
+    selected.sources.map((source) => source.callId),
+    [
+      "architect",
+      "research",
+      ...calls.map(([id]) => id).filter((id) => id.startsWith("review-")),
+      "test-1",
+      "test-2",
+      "test-3",
+      "test-4",
+      "test-5",
+      "test-6",
+    ],
+  );
+  assert.equal(selected.leftOut, 1);
+  assert.deepEqual(selected.missing, []);
+});
+
 test("a pinned review uses only freshly prepared exact inputs with active permission", async (t) => {
   const f = await fixture(t);
   const original = parsed(
@@ -1558,4 +1662,269 @@ test("a pinned review uses only freshly prepared exact inputs with active permis
   await writeFile(path, (await readFile(path, "utf8")) + "\nChanged\n");
   await assert.rejects(valid.assertCurrent());
   assert.equal((await read()).ok, false);
+});
+
+const SHOWN_BYTES = 50 * 1024;
+/** Lines with characters that take more room in JSON, no two alike. */
+const lines = (name, characters) => {
+  let text = "";
+  for (let n = 1; text.length < characters; n++)
+    text += `| ${n} | "${name}" | Straße ${n % 97} |\n`;
+  return text.trimEnd();
+};
+/** Several tasks of the project, each with a text of its own. */
+async function longTasks(f, count, characters) {
+  const source = await readFile(join(f.vault, task), "utf8");
+  const head = JSON.parse(source.split("\n")[1]);
+  head.bookie.relations.length = 1;
+  const texts = [];
+  const selectors = [];
+  for (let n = 0; n < count; n++) {
+    const path = `/projects/fixture/tasks/long-${n}.md`;
+    const text = lines("long " + n, characters);
+    head.bookie.uid = "TSK-" + String(900 + n).padStart(26, "0");
+    await writeFile(
+      join(f.vault, path),
+      `---\n${JSON.stringify(head)}\n---\n\n# Task\n\n${text}\n`,
+    );
+    texts.push(text);
+    selectors.push({ path });
+  }
+  return { texts, selectors };
+}
+/** All parts of an answer. Each is no longer than what Pi shows, and names the next one. */
+async function allParts(f, name, args, field = "excerpt") {
+  let text = "",
+    offset,
+    parts = 0,
+    last;
+  do {
+    const answer = await f.call(name, {
+      ...args,
+      ...(offset === undefined ? {} : { offset }),
+    });
+    assert.ok(Buffer.byteLength(answer.content[0].text) <= SHOWN_BYTES);
+    last = parsed(answer);
+    text += last[field];
+    assert.equal(last.complete, parts === 0 && last.nextOffset === null);
+    if (last.nextOffset !== null) {
+      assert.equal(last.nextOffset, Buffer.byteLength(text));
+      assert.match(last.nextStep, new RegExp(`offset ${last.nextOffset}\\b`));
+    }
+    offset = last.nextOffset ?? undefined;
+    assert.ok(++parts < 100);
+  } while (offset !== undefined);
+  return { text, parts, last };
+}
+
+test("many long notes fit one packet, which comes back whole in parts", async (t) => {
+  const f = await fixture(t);
+  const { texts, selectors } = await longTasks(f, 30, 9_000);
+  const answer = await f.call("bookie_context_prepare", { selectors });
+  assert.ok(Buffer.byteLength(answer.content[0].text) <= SHOWN_BYTES);
+  const { bundleId, references } = parsed(answer);
+  assert.equal(references.length, 30);
+  assert.ok(references.every((row) => row.truncated === false));
+  // A day of work later the packet is still there.
+  for (let n = 0; n < 400; n++)
+    f.branch.push({ type: "custom", customType: "other", data: { n } });
+  const { text, parts } = await allParts(f, "bookie_context_read", {
+    bundleId,
+  });
+  assert.ok(parts > 5);
+  for (const wanted of texts) assert.ok(text.includes(wanted));
+  const again = parsed(
+    await f.call("bookie_context_prepare", { fromBundleId: bundleId }),
+  );
+  assert.equal(again.references.length, 30);
+});
+
+test("another package gets a long text in one piece", async (t) => {
+  const f = await fixture(t);
+  const { texts, selectors } = await longTasks(f, 20, 12_000);
+  const { bundleId } = parsed(
+    await f.call("bookie_context_prepare", { selectors }),
+  );
+  const answer = await new Promise((reply) =>
+    f.events.get("bookie:resolve:v1")({
+      version: 1,
+      sessionId: "session-one",
+      cwd: f.dir,
+      requestId: "whole",
+      reply,
+      reference: { kind: "context", bundleId },
+      maxBytes: 400_000,
+    }),
+  );
+  assert.equal(answer.ok, true);
+  assert.equal(answer.result.complete, true);
+  assert.equal(answer.result.references.length, 20);
+  for (const wanted of texts) assert.ok(answer.result.excerpt.includes(wanted));
+});
+
+test("the long answer of a specialist can be read to its end", async (t) => {
+  const f = await fixture(t);
+  const { result } = await register(f);
+  const answer = lines("Prüfung 😀", 200_000);
+  bridge(f, answer);
+  await allowProducer(f);
+  const { text } = await allParts(f, "bookie_reference_read", {
+    registrationId: result.registrationId,
+    part: "final",
+  });
+  assert.equal(text, answer);
+  // The model may still ask for less.
+  const short = parsed(
+    await f.call("bookie_reference_read", {
+      registrationId: result.registrationId,
+      part: "final",
+      maxBytes: 500,
+      offset: 1_000,
+    }),
+  );
+  assert.ok(Buffer.byteLength(short.excerpt) <= 500);
+  // Never from the middle of a character.
+  assert.ok(short.offset <= 1_000 && short.offset > 996);
+  assert.ok(answer.includes(short.excerpt));
+  assert.equal(
+    short.nextOffset,
+    short.offset + Buffer.byteLength(short.excerpt),
+  );
+});
+
+test("a long export goes on in parts", async (t) => {
+  const f = await fixture(t);
+  const { selectors } = await longTasks(f, 4, 30_000);
+  const commit = await commitExportFixture(f);
+  const { text, last } = await allParts(
+    f,
+    "bookie_export",
+    { selectors, commit },
+    "jsonl",
+  );
+  const records = text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    records.map((record) => record.path).sort(),
+    selectors.map(({ path }) => path),
+  );
+  assert.equal(last.byteLength, Buffer.byteLength(text));
+  assert.equal(
+    last.outputHash,
+    "sha256:" + createHash("sha256").update(text).digest("hex"),
+  );
+});
+
+test("a packet that is too large says how large it is and what to do", async (t) => {
+  const f = await fixture(t);
+  const { selectors } = await longTasks(f, 3, 400_000);
+  for (const [args, problem] of [
+    [
+      { selectors },
+      /^Bookie prepared nothing: the chosen notes have 1\d{6} bytes together, and one packet can have 1048576\. .*bookie_read/u,
+    ],
+    [
+      {
+        selectors: Array.from({ length: 201 }, (_, n) => ({
+          path: `/projects/fixture/tasks/none-${n}.md`,
+        })),
+      },
+      /^Bookie prepared nothing: 201 notes were named, and one packet can have 200\./u,
+    ],
+    [
+      { selectors: selectors.slice(0, 2), maxBytes: 5_000 },
+      /^Bookie prepared nothing: the chosen notes have 10000 bytes together, and one packet can have 5000\./u,
+    ],
+  ]) {
+    const error = await f.call("bookie_context_prepare", args).then(
+      () => assert.fail(),
+      (value) => value,
+    );
+    assert.match(error.message, problem);
+    // The reason also stays readable in the next request.
+    const { messages } = await f.emit("context_with_system", {
+      messages: [
+        {
+          role: "toolResult",
+          toolName: "bookie_context_prepare",
+          toolCallId: "refused",
+          isError: true,
+          content: [{ type: "text", text: error.message }],
+          timestamp: 1,
+        },
+      ],
+    });
+    assert.equal(messages[0].content[0].text, error.message);
+  }
+});
+
+test("a long Scout brief is read to its end", async (t) => {
+  const f = await fixture(t);
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const brief = JSON.stringify({ findings: lines("finding", 300_000) });
+  const reference = {
+    version: 1,
+    producer: "pi-scout-research",
+    kind: "research-brief",
+    session: digest("session-one"),
+    sha256: digest(brief),
+    bytes: Buffer.byteLength(brief),
+  };
+  f.events.set("scout:resolve:v1", (request) => {
+    const { requestId, sessionId, cwd, offset, maxBytes } = request;
+    const bytes = Buffer.from(brief);
+    let end = Math.min(bytes.length, offset + maxBytes);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+    request.reply({
+      version: 1,
+      requestId,
+      sessionId,
+      cwd,
+      ok: true,
+      result: {
+        ok: true,
+        status: "resolved",
+        reference,
+        offset,
+        excerpt: bytes.subarray(offset, end).toString("utf8"),
+        nextOffset: end === bytes.length ? null : end,
+        complete: offset === 0 && end === bytes.length,
+        truncated: end < bytes.length,
+        untrusted: true,
+        semanticApproval: false,
+      },
+      assertCurrent: async () => {},
+    });
+  });
+  const project = await inspectConcept(f.vault, {
+    path: "/projects/fixture/project.md",
+  });
+  const saved = await registerCheckpointScout(
+    { events: { emit: (name, request) => f.events.get(name)?.(request) } },
+    f.ctx,
+    {
+      kind: "research",
+      sessionId: "session-one",
+      callId: "scout-call-001",
+      tool: "scout_research",
+      reference,
+    },
+    {
+      vault: { root: f.vault },
+      project: project.source,
+      sensitivity: "public",
+      assertCurrent: async () => {},
+    },
+    async () => {},
+  );
+  assert.ok(saved?.registrationId);
+  await authorizeDisclosure(f.commands, f.vault, f.ctx);
+  await allowProducer(f);
+  const { text } = await allParts(f, "bookie_reference_read", {
+    registrationId: saved.registrationId,
+    part: "brief",
+  });
+  assert.equal(text, brief);
 });

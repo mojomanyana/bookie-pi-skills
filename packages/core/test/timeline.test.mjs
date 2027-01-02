@@ -261,7 +261,7 @@ test("a current observation expires when a scheduled correction becomes effectiv
   }
 });
 
-test("every authorized anchor in a bounded correction family resolves to the same decision", async (t) => {
+test("every authorized anchor in a long correction family resolves to the same decision", async (t) => {
   const { ask, save, denied } = await kit(t);
   let prev = await save(1, "Card 1");
   for (let i = 2; i <= 64; i++)
@@ -274,8 +274,10 @@ test("every authorized anchor in a bounded correction family resolves to the sam
   assert.deepEqual(await ask(64), absent);
   denied.clear();
   await save(65, "Card 65", 1, 1, [replaces(prev)]);
-  assert.deepEqual(await ask(1), absent);
-  assert.deepEqual(await ask(65), absent);
+  for (const id of [1, 65]) {
+    const result = await ask(id);
+    assert.equal(result.item?.title, "Card 65");
+  }
 });
 
 test("shared current prerequisites can reach the last correction without consuming the traversal allowance twice", async (t) => {
@@ -299,4 +301,19 @@ test("shared current prerequisites can reach the last correction without consumi
   assert.deepEqual(await ask(27), { status: "disputed" });
   denied.add(uid(29));
   assert.deepEqual(await ask(27), absent);
+});
+
+test("a statement may rest on many others, or on a long chain of them", async (t) => {
+  const { ask, save } = await kit(t);
+  const readings = [];
+  for (let i = 1; i <= 30; i++)
+    readings.push(needs(await save(i, "Reading " + i)));
+  await save(31, "Average", 2, 2, readings);
+  const average = await ask(31);
+  assert.equal(average.status, "current");
+  assert.equal(average.inputs.length, 30);
+  let step = await save(40, "Step 1");
+  for (let i = 41; i <= 59; i++)
+    step = await save(i, "Step " + (i - 39), 1, 1, [needs(step)]);
+  assert.equal((await ask(59)).inputs?.length, 19);
 });

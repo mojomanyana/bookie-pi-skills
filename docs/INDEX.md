@@ -102,3 +102,5 @@ This page is the stable entry point for product and engineering context.
 - [Time-aware recall](architecture/decisions/0030-time-aware-recall.md) covers private BK-067.
 
 - [One enclosing action](architecture/decisions/0031-enclosing-work.md) (ADR-0031) and [local verification](planning/evidence/BK-074.md).
+
+- [Limits stop faults, not work](architecture/decisions/0032-limits-for-faults.md) (ADR-0032) has the present limits of size and what happens at each.

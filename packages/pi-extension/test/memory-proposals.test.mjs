@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import registerBookie from "../dist/index.js";
 import { reconcileProposalAgainstMatches } from "../dist/memory-proposals.js";
+import { packageKeys } from "../../core/test/fixtures/secret-notes.mjs";
 
 async function setupBookieProposalHarness(t, opts = {}) {
   const root = await mkdtemp(join(tmpdir(), "bookie-proposals-"));
@@ -27,6 +28,7 @@ async function setupBookieProposalHarness(t, opts = {}) {
   let daddyAutoEnabled = opts.daddyAutoEnabled ?? false;
   let bookieOwnerActive = opts.bookieOwnerActive ?? true;
   let confirmCalls = 0;
+  let confirmMessage;
   let confirmAnswer = opts.confirmAnswer ?? false;
 
   const pi = {
@@ -83,8 +85,9 @@ async function setupBookieProposalHarness(t, opts = {}) {
       confirm:
         opts.noConfirmFn === true
           ? undefined
-          : async () => {
+          : async (_title, message) => {
               confirmCalls++;
+              confirmMessage = message;
               return confirmAnswer;
             },
     },
@@ -96,8 +99,10 @@ async function setupBookieProposalHarness(t, opts = {}) {
       .get("bookie_propose_memory")
       .execute("call-1", params, undefined, undefined, ctx);
 
+  const savedNotes = [];
   async function countSavedNotes() {
     let count = 0;
+    savedNotes.length = 0;
     async function walk(dir) {
       let entries;
       try {
@@ -108,8 +113,10 @@ async function setupBookieProposalHarness(t, opts = {}) {
       for (const entry of entries) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) await walk(full);
-        else if (entry.name.startsWith("note-") && entry.name.endsWith(".md"))
+        else if (entry.name.startsWith("note-") && entry.name.endsWith(".md")) {
           count++;
+          savedNotes.push(full);
+        }
       }
     }
     await walk(agentDir);
@@ -119,6 +126,7 @@ async function setupBookieProposalHarness(t, opts = {}) {
   return {
     propose,
     countSavedNotes,
+    savedNotes,
     setAuto: (v) => {
       daddyAutoEnabled = v;
     },
@@ -129,6 +137,7 @@ async function setupBookieProposalHarness(t, opts = {}) {
       confirmAnswer = v;
     },
     confirmCalls: () => confirmCalls,
+    confirmMessage: () => confirmMessage,
   };
 }
 
@@ -279,6 +288,121 @@ test("specialist uncorroborated verified flag never writes durable storage even 
   });
   assert.equal(accepted.details.status, "saved");
   assert.equal(await h.countSavedNotes(), 1);
+});
+
+test("a long proposal is saved whole, and the person sees how much more there is", async (t) => {
+  const h = await setupBookieProposalHarness(t, { confirmAnswer: true });
+  const line = (n) => `Finding ${n}: the export writes this row twice.`;
+  const summary = Array.from({ length: 5_000 }, (_, n) => line(n)).join("\n");
+  assert.ok(summary.length > 200_000);
+  const proposal = {
+    title: `Export findings ${"of the long night ".repeat(60)}`.trim(),
+    summary,
+    kind: "finding",
+    verified: true,
+    specialist: "investigate the export and the import ".repeat(10).trim(),
+    evidence: `npm test\n${"packages/export/test/rows.test.ts\n".repeat(400)}`,
+  };
+  const waiting = await h.propose({ ...proposal, source: "specialist" });
+  assert.equal(waiting.details.status, "proposed");
+  // The caller has its own text: the answer does not repeat all of it, and says so.
+  assert.ok(waiting.content[0].text.length < 10_000);
+  assert.match(
+    waiting.content[0].text,
+    new RegExp(`${summary.length} characters in all, as you sent them`, "u"),
+  );
+
+  const saved = await h.propose({ ...proposal, coordinatorAccepted: true });
+  assert.equal(saved.details.status, "saved");
+  assert.match(h.confirmMessage(), /Finding 1000:/u);
+  assert.match(h.confirmMessage(), /\[\d+ more lines are saved too/u);
+  assert.equal(await h.countSavedNotes(), 1);
+  const note = await readFile(h.savedNotes[0], "utf8");
+  assert.ok(note.includes(summary));
+  assert.ok(note.includes(proposal.evidence.trim()));
+
+  const again = await h.propose({ ...proposal, coordinatorAccepted: true });
+  assert.equal(again.details.status, "duplicate");
+  const refused = await h.propose({
+    ...proposal,
+    summary: "x".repeat(400_001),
+  });
+  assert.equal(refused.isError, true);
+  assert.match(
+    refused.content[0].text,
+    /this note has 4\d{5} bytes, and one note can have 400000\. Propose it as several notes/u,
+  );
+  assert.equal(await h.countSavedNotes(), 1);
+});
+
+test("half an emoji, left by a cut elsewhere, does not cost a proposed note", async (t) => {
+  const h = await setupBookieProposalHarness(t, { daddyAutoEnabled: true });
+  const saved = await h.propose({
+    title: "Export \ud83c",
+    summary: "The export writes each row twice. \ud83c",
+    kind: "finding",
+    verified: true,
+    evidence: "npm test \ud83c",
+  });
+  assert.equal(saved.details.status, "saved");
+  assert.equal(await h.countSavedNotes(), 1);
+  assert.match(await readFile(h.savedNotes[0], "utf8"), /row twice\. \ufffd/u);
+});
+
+test("a note of the same title is found among many that mention it", async (t) => {
+  const h = await setupBookieProposalHarness(t, { daddyAutoEnabled: true });
+  const note = (title, summary) =>
+    h.propose({ title, summary, kind: "finding", verified: true });
+  // Every note names all of them, so each title is found in thirteen notes.
+  const cranes = Array.from("ABCDEFGHIJKLM", (name) => `Crane ${name}`);
+  for (const crane of cranes)
+    await note(crane, `One of ${cranes.join(", ")}. It lifts forty tons.`);
+  for (const crane of cranes) {
+    const answer = await note(crane, "It lifts fifty tons.");
+    assert.equal(answer.details.status, "conflict", crane);
+  }
+  assert.equal(await h.countSavedNotes(), cranes.length);
+});
+
+for (const [longer, title, first, second] of [
+  [
+    "デプロイの手順と担当者",
+    "デプロイの手順",
+    "担当はアナです。",
+    "デプロイは月曜日の朝に行います。",
+  ],
+  [
+    "Порядок выпуска и дежурные",
+    "Порядок выпуска",
+    "Дежурит Анна.",
+    "Выпуск идёт утром в понедельник.",
+  ],
+])
+  test(`a decision with the title ${title} is no duplicate of another note`, async (t) => {
+    const h = await setupBookieProposalHarness(t, { daddyAutoEnabled: true });
+    const note = (title, summary) =>
+      h.propose({ title, summary, kind: "decision", verified: true });
+    assert.equal((await note(longer, first)).details.status, "saved");
+    assert.equal((await note(title, second)).details.status, "saved");
+    assert.equal((await note(title, second)).details.status, "duplicate");
+    assert.equal((await note(title, first)).details.status, "conflict");
+    assert.equal(await h.countSavedNotes(), 2);
+  });
+
+test("a proposal with a key is refused and says what to do instead", async (t) => {
+  const harness = await setupBookieProposalHarness(t, {
+    daddyAutoEnabled: true,
+  });
+  const { content, details } = await harness.propose({
+    title: "Registry",
+    summary: `The build uses ${packageKeys.npm} for now.`,
+    kind: "finding",
+    verified: true,
+  });
+  assert.equal(details.status, "rejected");
+  assert.match(content[0].text, /without the value.*where it is kept/u);
+  assert.equal(content[0].text.includes(packageKeys.npm), false);
+  assert.equal(await harness.countSavedNotes(), 0);
 });
 
 test("absent disclosure authority fails closed before reading or writing", async (t) => {

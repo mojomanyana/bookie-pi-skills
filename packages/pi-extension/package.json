@@ -1,6 +1,6 @@
 {
   "name": "pi-bookie",
-  "version": "1.6.0-v4.2",
+  "version": "1.6.0-v4.3",
   "private": false,
   "repository": {
     "type": "git",
@@ -38,11 +38,12 @@
   },
   "dependencies": {
     "mdast-util-from-markdown": "^2.0.3",
-    "pi-bookie-core": "1.6.0-v4.2"
+    "pi-bookie-core": "1.6.0-v4.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "license": "MIT",

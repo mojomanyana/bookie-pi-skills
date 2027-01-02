@@ -665,6 +665,31 @@ export async function enumerateVault(
   };
 }
 
+/**
+ * Whether two looks found the same files, with the same sizes and times. The times of a folder do not count: what was
+ * read is named, and each name is looked at.
+ */
+export function sameFiles(before: PathTracker, now: PathTracker): boolean {
+  const first = trackedPaths.get(before);
+  const second = trackedPaths.get(now);
+  return (
+    first !== undefined &&
+    second !== undefined &&
+    first.consistent &&
+    second.consistent &&
+    first.identities.size === second.identities.size &&
+    Array.from(second.identities).every(([path, metadata]) => {
+      const expected = first.identities.get(path);
+      return (
+        expected !== undefined &&
+        (metadata.isDirectory()
+          ? expected.isDirectory()
+          : samePathIdentity(expected, metadata))
+      );
+    })
+  );
+}
+
 export async function verifyTrackedPaths(
   tracker: PathTracker,
   signal: AbortSignal | undefined,
@@ -672,23 +697,27 @@ export async function verifyTrackedPaths(
   const tracked = trackedPaths.get(tracker);
   if (tracked === undefined || !tracked.consistent) return false;
   try {
-    for (const [path, expected] of tracked.identities) {
-      throwIfAborted(signal);
-      const metadata = await lstat(path, { bigint: true });
-      if (
-        metadata.isSymbolicLink() ||
-        !samePathIdentity(expected, metadata, tracker)
-      ) {
-        return false;
-      }
-    }
-    for (const [path, expected] of tracked.realPaths) {
-      throwIfAborted(signal);
-      const actual = await realpath(path);
-      throwIfAborted(signal);
-      if (actual !== expected) return false;
-    }
-    return true;
+    // Every path is looked at, side by side: one look at a time made each check wait for the last.
+    throwIfAborted(signal);
+    const same = await Promise.all(
+      Array.from(tracked.identities, async ([path, expected]) => {
+        const metadata = await lstat(path, { bigint: true });
+        return (
+          !metadata.isSymbolicLink() &&
+          samePathIdentity(expected, metadata, tracker)
+        );
+      }),
+    );
+    throwIfAborted(signal);
+    if (same.includes(false)) return false;
+    const real = await Promise.all(
+      Array.from(
+        tracked.realPaths,
+        async ([path, expected]) => (await realpath(path)) === expected,
+      ),
+    );
+    throwIfAborted(signal);
+    return !real.includes(false);
   } catch {
     throwIfAborted(signal);
     return false;

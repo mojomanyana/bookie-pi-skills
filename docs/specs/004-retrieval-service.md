@@ -19,6 +19,7 @@ None — local OKF vaults are indexed directly on disk by `pi-bookie-core`.
 ## Acceptance criteria
 
 - Embedded SQLite FTS5 indexing (`queryVaultFts`) passes fail-closed sensitivity and secret controls.
+- Its answer depends on the allowed classes and the notes, never on earlier searches with the same index file. A note of a class that is not allowed is neither shown nor counted, and hides no note that it replaces.
 
 ## Test strategy
 

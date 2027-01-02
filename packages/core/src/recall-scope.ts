@@ -25,14 +25,6 @@ import type {
   RecallScope,
 } from "./recall-model.js";
 
-export const RECALL_SCAN_LIMITS = Object.freeze({
-  maxEntries: 10_000,
-  maxConcepts: 2_000,
-  maxTotalConceptBytes: 16_777_216,
-  maxTotalResourceBytes: 33_554_432,
-  maxOutputBytes: 33_554_432,
-});
-
 export const recallFailure = (
   reason: import("./recall-model.js").RecallFailureReason,
   tracker?: PathTracker,
@@ -69,6 +61,7 @@ export function validRevision(value: unknown): value is ConceptRevision {
 export async function readRecallManifest(
   rootPath: string | URL,
   options: RecallReadOptions = {},
+  tracker: PathTracker = createPathTracker(),
 ): Promise<
   RecallResult<{
     root: string;
@@ -83,8 +76,7 @@ export async function readRecallManifest(
       resolve(rootPath instanceof URL ? fileURLToPath(rootPath) : rootPath),
     );
     if (containsDetectedSecret(root)) return recallFailure("vault");
-    const tracker = createPathTracker();
-    const limits = validationLimits(RECALL_SCAN_LIMITS);
+    const limits = validationLimits({});
     const collector = new DiagnosticCollector(limits.maxDiagnostics);
     const loaded = await readVaultManifest(
       root,
@@ -156,7 +148,7 @@ export async function inspectRecallScope(
   const inspected = await inspectConceptTracked(
     loaded.root,
     { path: project.path },
-    { ...RECALL_SCAN_LIMITS, maxContentBytes: 1, ...options },
+    { maxContentBytes: 1, ...options },
     tracker,
   );
   if (!inspected.ok) return recallFailure("scope", tracker);

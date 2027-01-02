@@ -156,7 +156,10 @@ export function createCaptureAuthority(pi: ExtensionAPI, onManual = () => {}) {
           "Use /bookie-capture, /bookie-capture sync, or /bookie-capture off.",
         );
       const revision = captureEpoch;
-      const root = await ctx.ui.input("Bookie vault directory", ctx.cwd);
+      const root = await ctx.ui.input(
+        "Bookie vault directory (the folder that contains projects/)",
+        ctx.cwd,
+      );
       if (!root) return;
       const projectPath = await ctx.ui.input(
         "Bookie Project path",
@@ -254,6 +257,11 @@ export function createCaptureAuthority(pi: ExtensionAPI, onManual = () => {}) {
       );
     },
   });
+  // The permission alone, for a caller that has just looked at the folder itself.
+  const assertPermission = (selected: ManagedSelection) => {
+    if (!allowManaged || managedSelection !== selected)
+      throw Error("Bookie capture permission was revoked.");
+  };
   return {
     bind,
     canManage: () => allowManaged,
@@ -272,12 +280,11 @@ export function createCaptureAuthority(pi: ExtensionAPI, onManual = () => {}) {
       }
       return true;
     },
+    assertPermission,
     async assertManaged(selected: ManagedSelection) {
-      if (!allowManaged || managedSelection !== selected)
-        throw Error("Bookie capture permission was revoked.");
+      assertPermission(selected);
       await selected.vault.assertCurrent();
-      if (!allowManaged || managedSelection !== selected)
-        throw Error("Bookie capture permission was revoked.");
+      assertPermission(selected);
     },
     standingCheckpoint,
     reset,

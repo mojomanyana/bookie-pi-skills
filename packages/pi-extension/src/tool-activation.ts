@@ -1,18 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** Declared to the model from the first request: everyday save and recall. */
-export const BOOKIE_TURN1_TOOLS = [
-  "bookie_search",
-  "bookie_remember",
-  "bookie_read",
-  "bookie_checkpoint",
-] as const;
+export const BOOKIE_TURN1_TOOLS = ["bookie_search", "bookie_remember"] as const;
 
 /**
  * Registered with deferred exposure (callable by other tools, such as Daddy's parent-run
  * proxy, at all times) and declared to the model once the session shows a need for them.
  */
 export const BOOKIE_CONTEXTUAL_TOOLS = [
+  "bookie_read",
+  "bookie_checkpoint",
   "bookie_reference_read",
   "bookie_task_history",
   "bookie_propose_memory",
@@ -20,9 +17,7 @@ export const BOOKIE_CONTEXTUAL_TOOLS = [
 
 /** A successful memory lookup makes these companions available for the next request. */
 const RECALL_TOOLS = new Set(["bookie_search", "bookie_read"]);
-const RECALL_COMPANIONS = ["bookie_reference_read", "bookie_task_history"];
-/** Only this much of one text is inspected for tool names. */
-const MAX_SCANNED_CHARS = 256 * 1024;
+const RECALL_COMPANIONS = ["bookie_read"];
 
 type Surface = {
   getActiveTools?: () => string[];
@@ -31,11 +26,10 @@ type Surface = {
 };
 
 function textOf(content: unknown): string {
-  if (typeof content === "string") return content.slice(0, MAX_SCANNED_CHARS);
+  if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   let text = "";
   for (const block of content) {
-    if (text.length >= MAX_SCANNED_CHARS) break;
     if (
       block &&
       typeof block === "object" &&
@@ -44,7 +38,7 @@ function textOf(content: unknown): string {
     )
       text += (block as { text: string }).text + "\n";
   }
-  return text.slice(0, MAX_SCANNED_CHARS);
+  return text;
 }
 
 /** The contextual tools a message makes relevant: named in its text or the tool that produced it. */
@@ -162,5 +156,5 @@ export function registerToolActivation(pi: ExtensionAPI) {
   pi.on("tool_result", (event) => {
     activate(contextualToolsFor({ ...event, role: "toolResult" }));
   });
-  return () => activate(["bookie_reference_read"]);
+  return (name: "bookie_read" | "bookie_reference_read") => activate([name]);
 }

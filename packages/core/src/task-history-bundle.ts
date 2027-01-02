@@ -3,6 +3,9 @@ import { TextDecoder } from "node:util";
 import { loadConcept } from "./concept-loader.js";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 import {
+  MAX_ARCHIVE_ROWS,
+  MAX_ARCHIVE_TASKS,
+  maxTaskBundleBytes,
   historyText,
   taskObservation,
   fileBoundary,
@@ -13,7 +16,7 @@ import {
   type TaskObservation,
   type TaskSelection,
 } from "./task-history.js";
-import { readTaskBlob, validTaskFilePath } from "./task-history-files.js";
+import { readTaskBlobs, validTaskFilePath } from "./task-history-files.js";
 
 type Observation = {
   eventId: string;
@@ -27,7 +30,9 @@ type Checkpoint = {
   boundary: FileBoundary;
   manifest: TaskFileManifest;
 };
-type BlobEntry = { sha256: string; data: string };
+/** A file that seems to hold a password or a key is withheld: its name, size and digest stay in the list of files. */
+type BlobEntry =
+  { sha256: string; data: string } | { sha256: string; withheld: true };
 interface TaskRecords {
   taskId: string;
   captureGaps: number;
@@ -51,7 +56,6 @@ const coverage = {
   excluded:
     "external prerequisite contents, owner-private receipts, external services, canonical notes, choices and authorizations",
 } as const;
-export const maxTaskBundleBytes = 32 * 1024 * 1024;
 const maxBlobBytes = 16 * 1024 * 1024;
 const sha = (value: string | Buffer) =>
   createHash("sha256").update(value).digest("hex");
@@ -153,7 +157,6 @@ function unpack(input: unknown): TaskBundle {
     checkpointIds = new Set<string>(),
     taskIds = new Set<string>();
   const wanted = new Map<string, number>();
-  let entryCount = 0;
   function records(x: Record<string, unknown>): TaskRecords {
     const taskId = id(x.taskId, uuid);
     distinct(taskIds, taskId);
@@ -164,98 +167,102 @@ function unpack(input: unknown): TaskBundle {
       x.captureGaps < 0
     )
       return failure("invalid checkpoint coverage");
-    const prerequisites = boundedList(x.prerequisites, 1024).map((value) =>
-      id(value, uuid),
+    const prerequisites = boundedList(x.prerequisites, MAX_ARCHIVE_TASKS).map(
+      (value) => id(value, uuid),
     );
     if (
       new Set(prerequisites).size !== prerequisites.length ||
       prerequisites.includes(taskId)
     )
       return failure("invalid prerequisites");
-    const observations = boundedList(x.observations, 10000).map((raw) => {
-      const hasSequence =
-        raw !== null &&
-        typeof raw === "object" &&
-        Object.hasOwn(raw, "ownerSequence");
-      const row = shape(raw, [
-        "eventId",
-        "recordedAt",
-        "event",
-        ...(hasSequence ? ["ownerSequence"] : []),
-      ]);
-      const ownerSequence = row.ownerSequence;
-      if (
-        hasSequence &&
-        (typeof ownerSequence !== "number" ||
-          !Number.isSafeInteger(ownerSequence) ||
-          ownerSequence < 1)
-      )
-        return failure("invalid owner sequence");
-      const event = taskObservation(row.event);
-      if (!event) return failure("invalid observation");
-      const eventId = id(row.eventId, digest);
-      if (eventIds.size >= 10000) return failure("too many observations");
-      if (
-        eventId !==
-        sha(
-          JSON.stringify([
-            taskId,
-            event.owner,
-            event.operationId,
-            event.kind,
-            event.state,
-          ]),
+    const observations = boundedList(x.observations, MAX_ARCHIVE_ROWS).map(
+      (raw) => {
+        const hasSequence =
+          raw !== null &&
+          typeof raw === "object" &&
+          Object.hasOwn(raw, "ownerSequence");
+        const row = shape(raw, [
+          "eventId",
+          "recordedAt",
+          "event",
+          ...(hasSequence ? ["ownerSequence"] : []),
+        ]);
+        const ownerSequence = row.ownerSequence;
+        if (
+          hasSequence &&
+          (typeof ownerSequence !== "number" ||
+            !Number.isSafeInteger(ownerSequence) ||
+            ownerSequence < 1)
         )
-      )
-        return failure("observation identity mismatch");
-      distinct(eventIds, eventId);
-      return {
-        eventId,
-        recordedAt: time(row.recordedAt),
-        event,
-        ...(typeof ownerSequence === "number" ? { ownerSequence } : {}),
-      };
-    });
-    const checkpoints = boundedList(x.checkpoints, 1024).map((raw) => {
-      const row = shape(raw, [
-        "checkpointId",
-        "capturedAt",
-        "boundary",
-        "manifest",
-      ]);
-      const checkpointId = id(row.checkpointId, uuid);
-      if (checkpointIds.size >= 1024) return failure("too many checkpoints");
-      distinct(checkpointIds, checkpointId);
-      const m = shape(row.manifest, ["version", "coverage", "entries"]);
-      if (m.version !== 1 || m.coverage !== "explicit-working-files")
-        return failure("unknown manifest format");
-      const files = boundedList(m.entries, 1024);
-      entryCount += files.length;
-      if (entryCount > 10000) return failure("too many manifest entries");
-      const paths = new Set<string>();
-      const entries = files.map((rawFile) => {
-        const f = entry(rawFile);
-        distinct(paths, f.path);
-        if (f.digest !== undefined && f.size !== undefined) {
-          const previous = wanted.get(f.digest);
-          if (previous !== undefined && previous !== f.size)
-            return failure("inconsistent blob size");
-          wanted.set(f.digest, f.size);
-        }
-        return f;
-      });
-      const manifest: TaskFileManifest = {
-        version: 1,
-        coverage: "explicit-working-files",
-        entries,
-      };
-      return {
-        checkpointId,
-        capturedAt: time(row.capturedAt),
-        boundary: fileBoundary(row.boundary),
-        manifest,
-      };
-    });
+          return failure("invalid owner sequence");
+        const event = taskObservation(row.event);
+        if (!event) return failure("invalid observation");
+        const eventId = id(row.eventId, digest);
+        if (eventIds.size >= MAX_ARCHIVE_ROWS)
+          return failure("too many observations");
+        if (
+          eventId !==
+          sha(
+            JSON.stringify([
+              taskId,
+              event.owner,
+              event.operationId,
+              event.kind,
+              event.state,
+            ]),
+          )
+        )
+          return failure("observation identity mismatch");
+        distinct(eventIds, eventId);
+        return {
+          eventId,
+          recordedAt: time(row.recordedAt),
+          event,
+          ...(typeof ownerSequence === "number" ? { ownerSequence } : {}),
+        };
+      },
+    );
+    const checkpoints = boundedList(x.checkpoints, MAX_ARCHIVE_ROWS).map(
+      (raw) => {
+        const row = shape(raw, [
+          "checkpointId",
+          "capturedAt",
+          "boundary",
+          "manifest",
+        ]);
+        const checkpointId = id(row.checkpointId, uuid);
+        if (checkpointIds.size >= MAX_ARCHIVE_ROWS)
+          return failure("too many checkpoints");
+        distinct(checkpointIds, checkpointId);
+        const m = shape(row.manifest, ["version", "coverage", "entries"]);
+        if (m.version !== 1 || m.coverage !== "explicit-working-files")
+          return failure("unknown manifest format");
+        const files = boundedList(m.entries, 1024);
+        const paths = new Set<string>();
+        const entries = files.map((rawFile) => {
+          const f = entry(rawFile);
+          distinct(paths, f.path);
+          if (f.digest !== undefined && f.size !== undefined) {
+            const previous = wanted.get(f.digest);
+            if (previous !== undefined && previous !== f.size)
+              return failure("inconsistent blob size");
+            wanted.set(f.digest, f.size);
+          }
+          return f;
+        });
+        const manifest: TaskFileManifest = {
+          version: 1,
+          coverage: "explicit-working-files",
+          entries,
+        };
+        return {
+          checkpointId,
+          capturedAt: time(row.capturedAt),
+          boundary: fileBoundary(row.boundary),
+          manifest,
+        };
+      },
+    );
     return {
       taskId,
       title: x.title,
@@ -266,7 +273,7 @@ function unpack(input: unknown): TaskBundle {
     };
   }
   const top = records(x);
-  const subtasks = boundedList(x.subtasks, 127).map((raw) => {
+  const subtasks = boundedList(x.subtasks, MAX_ARCHIVE_TASKS).map((raw) => {
     const child = shape(raw, [
       "taskId",
       "title",
@@ -302,21 +309,26 @@ function unpack(input: unknown): TaskBundle {
     complete.add(taskId);
   }
   for (const taskId of taskIds) visit(taskId);
-  let decodedBytes = 0;
-  const blobs = boundedList(x.blobs, 10000)
+  const blobs = boundedList(x.blobs, MAX_ARCHIVE_ROWS)
     .map((raw) => {
-      const b = shape(raw, ["sha256", "data"]);
+      const isWithheld =
+        raw !== null &&
+        typeof raw === "object" &&
+        "withheld" in raw &&
+        raw.withheld === true;
+      const b = shape(raw, ["sha256", isWithheld ? "withheld" : "data"]);
       const sha256 = id(b.sha256, digest),
         size = wanted.get(sha256);
+      if (isWithheld && size !== undefined) {
+        wanted.delete(sha256);
+        return { sha256, withheld: true as const };
+      }
       if (
         size === undefined ||
         typeof b.data !== "string" ||
         b.data.length !== 4 * Math.ceil(size / 3)
       )
         return failure("unexpected, duplicate or incorrectly sized blob");
-      decodedBytes += size;
-      if (decodedBytes > maxBlobBytes)
-        return failure("artifact limit exceeded");
       const bytes = Buffer.from(b.data, "base64");
       if (
         bytes.length !== size ||
@@ -326,8 +338,7 @@ function unpack(input: unknown): TaskBundle {
         return failure("blob digest mismatch");
       // v1 only exports admitted text files. An imported archive is untrusted data.
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (text.includes("\0") || containsDetectedSecret(text))
-        return failure("withheld file content");
+      if (text.includes("\0")) return failure("withheld file content");
       wanted.delete(sha256);
       return { sha256, data: b.data };
     })
@@ -351,6 +362,38 @@ function unpack(input: unknown): TaskBundle {
   return { ...body, bundleId };
 }
 
+/**
+ * The same history without the files that seem to hold a password or a key. An earlier version may have saved one that
+ * the detector knows only now, and that one must not stop the others. The bundle gets the digest of what is left.
+ */
+function withhold(bundle: TaskBundle): TaskBundle {
+  const blobs = bundle.blobs.map((blob) =>
+    "data" in blob &&
+    containsDetectedSecret(Buffer.from(blob.data, "base64").toString("utf8"))
+      ? { sha256: blob.sha256, withheld: true as const }
+      : blob,
+  );
+  if (blobs.every((blob, at) => blob === bundle.blobs[at])) return bundle;
+  const rest = { ...bundle, blobs, bundleId: undefined };
+  return { ...rest, bundleId: sha(JSON.stringify(rest)) };
+}
+
+/** How many files are only named in these bundles, because their content seems to hold a password or a key. */
+export function withheldFiles(bundles: readonly TaskBundle[]): number {
+  const paths = new Set<string>();
+  for (const bundle of bundles) {
+    const withheld = new Set<string | undefined>(
+      bundle.blobs.filter((b) => "withheld" in b).map((b) => b.sha256),
+    );
+    for (const { checkpoints } of [bundle, ...bundle.subtasks])
+      for (const { path, digest } of checkpoints.flatMap(
+        (c) => c.manifest.entries,
+      ))
+        if (withheld.has(digest)) paths.add(path);
+  }
+  return paths.size;
+}
+
 /** Export only the selected task and its referenced file bytes. No repository paths,
  * Git ancestors, runtime credentials or restore instructions enter the archive. */
 export async function exportTaskBundle(
@@ -358,7 +401,7 @@ export async function exportTaskBundle(
   selection: TaskSelection,
 ): Promise<TaskBundle> {
   const source = await store.bundle(selection);
-  const result = await materializeBundle(store, source);
+  const result = withhold(await materializeBundle(store, source));
   const current = await store.selected();
   if (
     current?.taskId !== selection.taskId ||
@@ -371,28 +414,22 @@ async function materializeBundle(
   store: TaskHistory,
   source: Awaited<ReturnType<TaskHistory["bundle"]>>,
 ): Promise<TaskBundle> {
-  const blobs = new Map<string, string>();
+  // Each retained file once, with a tree that holds it.
+  const wanted = new Map<string, string>();
   let total = 0;
-  async function materialize(
+  function materialize(
     task: typeof source | (typeof source.subtasks)[number],
-  ): Promise<TaskRecords> {
+  ): TaskRecords {
     const checkpoints: Checkpoint[] = [];
     for (const snapshot of task.checkpoints) {
       const entries = snapshot.manifest.entries.map(entry);
       for (const file of entries) {
-        if (file.status !== "file" || !file.digest || blobs.has(file.digest))
+        if (file.status !== "file" || !file.digest || wanted.has(file.digest))
           continue;
         total += file.size!;
-        if (total > maxBlobBytes) return failure("artifact limit exceeded");
-        const bytes = await readTaskBlob(store, snapshot.object, file.digest);
-        blobs.set(
-          file.digest,
-          Buffer.from(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength,
-          ).toString("base64"),
-        );
+        if (total > maxTaskBundleBytes)
+          return failure("artifact limit exceeded");
+        wanted.set(file.digest, snapshot.object);
       }
       checkpoints.push({
         checkpointId: snapshot.checkpointId,
@@ -410,19 +447,22 @@ async function materializeBundle(
       checkpoints,
     };
   }
-  const top = await materialize(source);
-  const subtasks = [];
-  for (const child of source.subtasks)
-    subtasks.push({ ...(await materialize(child)), parentId: child.parentId });
+  const top = materialize(source);
+  const subtasks = source.subtasks.map((child) => ({
+    ...materialize(child),
+    parentId: child.parentId,
+  }));
+  const blobs = await readTaskBlobs(store, wanted);
   const body = {
     format: "pi-task-bundle" as const,
     version: 1 as const,
     projectId: source.projectId,
     ...top,
     subtasks,
-    blobs: [...blobs.keys()]
-      .sort()
-      .map((sha256) => ({ sha256, data: blobs.get(sha256)! })),
+    blobs: [...blobs.keys()].sort().map((sha256) => ({
+      sha256,
+      data: Buffer.from(blobs.get(sha256)!).toString("base64"),
+    })),
     coverage,
   };
   return unpack({ ...body, bundleId: sha(JSON.stringify(body)) });
@@ -444,7 +484,7 @@ function bundleFacts(bundle: TaskBundle) {
 }
 export async function importTaskBundle(store: TaskHistory, input: unknown) {
   await store.assertCurrent();
-  const bundle = unpack(input);
+  const bundle = withhold(unpack(input));
   const facts = bundleFacts(bundle);
   const duplicate = await store.retainImport(
     bundle.projectId,
@@ -453,7 +493,12 @@ export async function importTaskBundle(store: TaskHistory, input: unknown) {
     JSON.stringify(bundle),
     facts,
   );
-  return { bundleId: bundle.bundleId, taskId: bundle.taskId, duplicate };
+  return {
+    bundleId: bundle.bundleId,
+    taskId: bundle.taskId,
+    duplicate,
+    leftOut: { files: withheldFiles([bundle]), notes: 0 },
+  };
 }
 
 export async function readImportedTaskBundle(
@@ -467,7 +512,7 @@ export async function readImportedTaskBundle(
   const bundle = unpack(JSON.parse(serialized));
   if (bundle.bundleId !== bundleId)
     return failure("stored bundle identity mismatch");
-  return bundle;
+  return withhold(bundle);
 }
 
 export type ArchiveScope = "task" | "project";
@@ -531,7 +576,7 @@ function archiveBody(input: unknown) {
     bundles: TaskBundle[] = [];
   let observations = 0,
     checkpoints = 0;
-  for (const data of boundedList(raw.bundles, 128)) {
+  for (const data of boundedList(raw.bundles, MAX_ARCHIVE_TASKS)) {
     const bundle = unpack(data);
     if (bundle.projectId !== projectId)
       return failure("mixed project histories");
@@ -539,7 +584,11 @@ function archiveBody(input: unknown) {
       distinct(tasks, t.taskId);
       observations += t.observations.length;
       checkpoints += t.checkpoints.length;
-      if (tasks.size > 128 || observations > 10000 || checkpoints > 1024)
+      if (
+        tasks.size > MAX_ARCHIVE_TASKS ||
+        observations > MAX_ARCHIVE_ROWS ||
+        checkpoints > MAX_ARCHIVE_ROWS
+      )
         return failure("archive history exceeds limits");
     }
     bundles.push(bundle);
@@ -572,9 +621,8 @@ function archiveBody(input: unknown) {
   if (typeof memory.limited !== "boolean")
     return failure("unknown memory coverage");
   const seen = new Set<string>();
-  let bytes = 0;
   const records: ArchiveMemoryRecord[] = [];
-  for (const row of boundedList(memory.records, 1024)) {
+  for (const row of boundedList(memory.records, MAX_ARCHIVE_ROWS)) {
     const note = shape(row, ["path", "sourceHash", "sourceText", "tasks"]);
     if (
       !archiveMemoryPath(note.path) ||
@@ -583,20 +631,16 @@ function archiveBody(input: unknown) {
     )
       return failure("invalid note revision");
     const source = Buffer.from(note.sourceText);
-    bytes += source.length;
     if (
-      source.length > 32768 ||
-      bytes > 8 * 1024 * 1024 ||
       note.sourceHash !== "sha256:" + sha(source) ||
       // eslint-disable-next-line no-control-regex -- Archived notes exclude non-printing controls except tabs and line breaks.
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(
         note.sourceText,
-      ) ||
-      containsDetectedSecret(note.sourceText)
+      )
     )
       return failure("withheld or mismatched note");
     distinct(seen, note.path);
-    const loaded = loadConcept(source, { file: note.path, maxBytes: 32768 });
+    const loaded = loadConcept(source, { file: note.path });
     const meta = loaded.ok ? loaded.concept.frontmatter.bookie : undefined;
     if (
       !meta ||
@@ -613,7 +657,9 @@ function archiveBody(input: unknown) {
           meta.project !== "/projects/workspace/project.md"))
     )
       return failure("invalid note scope");
-    const members = boundedList(note.tasks, 128).map((t) => id(t, uuid));
+    const members = boundedList(note.tasks, MAX_ARCHIVE_TASKS).map((t) =>
+      id(t, uuid),
+    );
     if (
       members.some((t) => !tasks.has(t)) ||
       new Set(members).size !== members.length ||
@@ -657,6 +703,24 @@ function historicalArchive(input: unknown): HistoryArchive {
     return failure("archive digest mismatch");
   return { ...body, archiveId: archiveId as string };
 }
+/** The same archive without the files and notes that seem to hold a password or a key. */
+function withholdFromArchive(archive: HistoryArchive): HistoryArchive {
+  const { records, limited } = archive.memory;
+  const bundles = archive.bundles.map(withhold);
+  const kept = records.filter(
+    ({ sourceText }) => !containsDetectedSecret(sourceText),
+  );
+  const complete = kept.length === records.length;
+  if (complete && bundles.every((b, at) => b === archive.bundles[at]))
+    return archive;
+  const rest = {
+    ...archive,
+    bundles,
+    memory: { records: kept, limited: limited || !complete },
+    archiveId: undefined,
+  };
+  return { ...rest, archiveId: sha(JSON.stringify(rest)) };
+}
 
 /** The runtime supplies a fresh operator-approved, scoped canonical memory reader.
  * A project archive never changes active selection to visit another task. */
@@ -685,17 +749,22 @@ export async function exportHistoryArchive(
     bundles,
     memory,
   });
+  const archive = withholdFromArchive({
+    ...body,
+    archiveId: sha(JSON.stringify(body)),
+  });
   const current = await store.selected();
   if (
     current?.taskId !== selection.taskId ||
     current.revision !== selection.revision
   )
     throw Error("Task selection changed during export.");
-  return { ...body, archiveId: sha(JSON.stringify(body)) };
+  return archive;
 }
 export async function importHistoryArchive(store: TaskHistory, input: unknown) {
   await store.assertCurrent();
-  const archive = historicalArchive(input);
+  const whole = historicalArchive(input);
+  const archive = withholdFromArchive(whole);
   const duplicate = await store.retainImport(
     archive.projectId,
     archive.selectedTaskId,
@@ -707,6 +776,10 @@ export async function importHistoryArchive(store: TaskHistory, input: unknown) {
     bundleId: archive.archiveId,
     taskId: archive.selectedTaskId,
     duplicate,
+    leftOut: {
+      files: withheldFiles(archive.bundles),
+      notes: whole.memory.records.length - archive.memory.records.length,
+    },
   };
 }
 export async function readImportedHistoryArchive(
@@ -720,5 +793,5 @@ export async function readImportedHistoryArchive(
   const result = historicalArchive(JSON.parse(stored));
   if (result.archiveId !== archiveId)
     return failure("stored archive identity mismatch");
-  return result;
+  return withholdFromArchive(result);
 }

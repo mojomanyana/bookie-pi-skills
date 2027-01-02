@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { fork } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import fs, { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
   mkdtemp,
   mkdir,
@@ -13,9 +15,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { captureTaskFiles, openTaskHistory } from "pi-bookie-core";
 import registerBookie from "../dist/index.js";
-import { modelContext } from "./disclosure-fixture.mjs";
+import {
+  countLooks,
+  directorAnswer,
+  modelContext,
+} from "./disclosure-fixture.mjs";
 
 const channel = "pi-daddy:request-project-memory-owner-v1";
 
@@ -289,6 +298,7 @@ function host(
       enabled = false;
       events.emit("pi-daddy:project-memory-owner-v1", owner);
     },
+    tool: (name) => tools.get(name),
     async call(name, args) {
       const tool = tools.get(name);
       assert.ok(tool, name);
@@ -297,6 +307,45 @@ function host(
     },
   };
 }
+test("a change made by a tool looks at the memory folder a few times, not dozens of times", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-few-looks-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "workspace");
+  await Promise.all(
+    [cwd, process.env.PI_CODING_AGENT_DIR].map((path) =>
+      mkdir(path, { mode: 0o700 }),
+    ),
+  );
+  const a = host(cwd);
+  await a.event("session_start");
+  await a.event("before_agent_start");
+  const { realpath } = fs.promises;
+  let looks = 0;
+  fs.promises.realpath = (path, ...rest) => {
+    if (path === cwd) looks++;
+    return realpath(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.promises.realpath = realpath;
+    syncBuiltinESMExports();
+  });
+  const call = {
+    toolName: "edit",
+    toolCallId: "edit-1",
+    input: { path: "notes.txt" },
+  };
+  assert.equal(await a.event("tool_call", call), undefined);
+  // Four for the call; the rest is work left over from the start of the request.
+  assert.ok(looks > 0 && looks <= 12, String(looks));
+});
+
 test("a bounded native observation survives /new and late publishers lose authority when the task changes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bookie-task-parent-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -511,17 +560,141 @@ test("native edits capture an opted-in new source file before and after, and opt
     await h.event("tool_call", changes("optional", "secret.txt")),
     undefined,
   );
+  const noted = [];
+  h.ctx.ui.notify = (text) => noted.push(text);
   await h.commands.get("bookie-task").handler("protection", cmd);
-  assert.equal(
-    (await h.event("tool_call", changes("protected", "secret.txt"))).block,
-    true,
+  const stopped = await h.event(
+    "tool_call",
+    changes("protected", "secret.txt"),
   );
+  assert.equal(stopped.block, true);
+  assert.match(stopped.reason, /text files of at most 1 MiB/u);
+  const incomplete = /incomplete before\/after file history/u;
+  assert.match(noted.join(), incomplete);
+  // Where Director leads, it says so.
+  const { said, ask } = directorAnswer();
+  h.events.on("principal:director:v1", ask);
+  noted.length = 0;
+  await h.event("tool_call", changes("protected-2", "secret.txt"));
+  assert.deepEqual(noted, []);
+  assert.match(said.join(), incomplete);
   assert.equal(
     await h.event("tool_call", changes("unrelated", "report.md")),
     undefined,
   );
   await h.event("tool_result", changes("unrelated", "report.md"));
   await h.event("session_shutdown");
+});
+
+test("an export and an import say when the content of a file was left out, and nothing when it was not", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-left-out-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  const cwd = join(root, "work"),
+    other = join(root, "other"),
+    agent = join(root, "agent");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(async () => {
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prior;
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await Promise.all([cwd, other, agent].map((p) => mkdir(p, { mode: 0o700 })));
+  const from = host(cwd),
+    to = host(other, true, "other-session");
+  await from.event("session_start");
+  await from.event("before_agent_start");
+  const storage = join(agent, "bookie-project-memory");
+  const ledger = (await readdir(storage)).find((n) => n.startsWith("ledger-"));
+  await to.event("session_start");
+  await to.event("before_agent_start");
+  /** Runs the command, gives this answer to its question and returns its last message. */
+  const run = async (h, action, answer) => {
+    let message;
+    await h.commands.get("bookie-task").handler(action, {
+      ...h.ctx,
+      mode: "tui",
+      isIdle: () => true,
+      ui: {
+        ...h.ctx.ui,
+        editor: async () => answer,
+        input: async () => answer,
+        confirm: async () => true,
+        notify: (s) => (message = s),
+      },
+    });
+    return message;
+  };
+  const exported = async () => {
+    const message = await run(from, "export");
+    const file = message.match(/ to (.+?\.json)(?:\.|$)/u)?.[1];
+    assert.ok(file, message);
+    return { message, file, archive: JSON.parse(await readFile(file, "utf8")) };
+  };
+  const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+  await writeFile(join(cwd, "a.txt"), "Harmless\n");
+  await writeFile(join(cwd, "ci.txt"), "x");
+  await run(from, "track", "a.txt\nci.txt");
+  await run(from, "checkpoint");
+  const whole = await exported();
+  assert.ok(whole.message.endsWith(".json"), whole.message);
+  assert.match(
+    await run(from, "import", whole.file),
+    /Current selection retained\.$/u,
+  );
+
+  // An earlier version kept this file: it did not know this kind of key yet.
+  const secret = "DB_PASSWORD=pineapple\n";
+  const old = structuredClone(whole.archive);
+  const [bundle] = old.bundles;
+  for (const { manifest } of bundle.checkpoints)
+    for (const file of manifest.entries)
+      if (file.path === "ci.txt") {
+        file.digest = sha256(secret);
+        file.size = secret.length;
+      }
+  bundle.blobs = ["Harmless\n", secret]
+    .map((text) => ({
+      sha256: sha256(text),
+      data: Buffer.from(text).toString("base64"),
+    }))
+    .sort((a, b) => (a.sha256 < b.sha256 ? -1 : 1));
+  delete bundle.bundleId;
+  bundle.bundleId = sha256(JSON.stringify(bundle));
+  delete old.archiveId;
+  old.archiveId = sha256(JSON.stringify(old));
+  const leftOut =
+    /\. The content of 1 file was left out because it seems to hold a password or a key\.$/u;
+  const file = join(root, "old.json");
+  await writeFile(file, JSON.stringify(old));
+  assert.match(await run(to, "import", file), leftOut);
+
+  const store = await openTaskHistory({
+    vault: join(storage, ledger, "vault"),
+    projectId: whole.archive.projectId,
+    assertCurrent: async () => {},
+  });
+  await writeFile(join(cwd, "ci.txt"), "y");
+  await store.capture(
+    await store.selected(),
+    await captureTaskFiles(cwd, ["ci.txt"], async () => {}),
+  );
+  const db = new DatabaseSync(join(storage, ledger, "task-history-v1.sqlite"));
+  db.prepare("UPDATE staging SET digest=?, bytes=? WHERE digest=?").run(
+    sha256(secret),
+    Buffer.from(secret),
+    sha256("y"),
+  );
+  db.prepare(
+    "UPDATE checkpoints SET manifest=replace(replace(manifest,?,?),'\"size\":1}',?) WHERE object IS NULL",
+  ).run(sha256("y"), sha256(secret), `"size":${secret.length}}`);
+  db.close();
+  const partly = await exported();
+  assert.match(partly.message, leftOut);
+  assert.equal(
+    partly.archive.bundles[0].blobs.filter((b) => b.withheld).length,
+    1,
+  );
+  for (const h of [from, to]) await h.event("session_shutdown");
 });
 
 test("explicit export retains linked canonical question and verified answer without including another task", async (t) => {
@@ -671,7 +844,8 @@ test("managed recall finds reordered words, offers bounded recent notes, and pre
   assert.equal(candidates.complete, false);
   assert.equal(candidates.scanComplete, true);
   assert.equal(candidates.resultsTruncated, true);
-  assert.equal(candidates.nextStep, undefined);
+  assert.equal(candidates.nextOffset, 1);
+  assert.match(candidates.nextStep, /More notes match.*offset 1/);
   assert.equal(candidates.results[0].candidateStatus, "unconfirmed");
   assert.deepEqual(candidates.results[0].matchedTerms, ["workshop"]);
   assert.match(candidates.interpretation, /unconfirmed/i);
@@ -696,19 +870,26 @@ test("managed recall finds reordered words, offers bounded recent notes, and pre
   assert.equal(recent.resultsTruncated, true);
   assert.equal(recent.scanComplete, true);
   assert.equal(recent.complete, false);
-  assert.equal(recent.nextStep, undefined);
+  assert.equal(recent.nextOffset, 1);
+  assert.match(recent.nextStep, /More notes match.*offset 1/);
   const all = await search({ mode: "recent", type: "Activity", limit: 2 });
   assert.equal(all.complete, true);
   assert.equal(all.results.length, 2);
   for (const args of [
     { query: "!!!" },
     { mode: "candidates", query: "!!!" },
-    { mode: "candidates", query: "workshop", limit: 51 },
+    { mode: "candidates", query: "workshop", limit: 0 },
     { mode: "recent", query: "workshop" },
-    { mode: "recent", limit: 51 },
+    { mode: "recent", limit: 0 },
     {},
   ])
     await assert.rejects(search(args), /needs words in query/);
+  // A page has at most 50 notes; asking for more is no mistake.
+  assert.equal(
+    (await search({ mode: "recent", type: "Activity", limit: 1000 })).results
+      .length,
+    2,
+  );
   const separate = host(other, true, "other-parent");
   await separate.event("session_start");
   assert.deepEqual(
@@ -1093,8 +1274,9 @@ test("remember puts the user's open choice under Unresolved work, including a fi
   await assert.rejects(
     next.call("bookie_remember", {
       ...input,
-      openChoice: "Overlong " + "x".repeat(240),
+      openChoice: "Overlong " + "x".repeat(4000),
     }),
+    /openChoice has 4009 characters, and it can have 4000\./,
   );
 });
 
@@ -1278,6 +1460,60 @@ test("a fresh dashboard restores only explicitly open choices from this project'
   assert.deepEqual(choices(unrelated), []);
   next.revoke();
   assert.equal(next.dashboards.at(-1), "closed");
+});
+
+test("the dashboard lists a corrected question and note once, as it reads now", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-choice-corrected-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const agent = join(root, "agent"),
+    cwd = join(root, "project");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([agent, cwd].map((p) => mkdir(p, { mode: 0o700 })));
+  const h = host(cwd, true, "corrected-parent", true);
+  await h.event("session_start");
+  const remembered = async (summary, openChoice, replaces) =>
+    JSON.parse(
+      await h.call("bookie_remember", {
+        title: "Cache",
+        summary,
+        ...(openChoice ? { openChoice } : {}),
+        ...(replaces ? { replaces: [replaces] } : {}),
+      }),
+    ).readBack.value;
+  const shown = () => {
+    const { items, inventory } = h.dashboards.at(-1);
+    return {
+      questions: items
+        .filter((row) => row.id.startsWith("open-choice-"))
+        .map((row) => row.label),
+      notes: inventory.entries.map((entry) => entry.summary),
+      count: inventory.count,
+    };
+  };
+  const question = "Should the cache use Redis, or Memcached?";
+  const first = await remembered("The cache lives in memory.", question);
+  const second = await remembered(
+    "The cache lives in memory and expires daily.",
+    question,
+    first,
+  );
+  assert.deepEqual(shown(), {
+    questions: [question],
+    notes: ["The cache lives in memory and expires daily."],
+    count: 1,
+  });
+  // The person answered in the chat: the note that says so ends the question.
+  await remembered("The cache is Redis.", undefined, second);
+  assert.deepEqual(shown(), {
+    questions: [],
+    notes: ["The cache is Redis."],
+    count: 1,
+  });
 });
 
 async function reclassificationFixture(t) {
@@ -2514,17 +2750,286 @@ test("verified next actions use opaque references and lose access with the Booki
   await assert.rejects(grant.resolve(saved.ref));
   await writer.event("session_shutdown");
 });
-for (const lost of [
+test("a save shows one line, and the whole receipt when it is opened", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-one-line-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "work"));
+  await mkdir(join(root, "agent"));
+  const h = host(join(root, "work"), true, "write", false, { auto: true });
+  await h.event("session_start");
+  const tool = h.tool("bookie_remember");
+  const note = { title: "Port", summary: "Staging runs on port 5000." };
+  const run = () => tool.execute("id", note, undefined, undefined, h.ctx);
+  const draw = (result, expanded, width = 80) =>
+    tool
+      .renderResult(result, { expanded, isPartial: false })
+      .render(width)
+      .map((row) => row.trimEnd());
+  const first = await run();
+  assert.deepEqual(draw(first, false), ["Note saved."]);
+  assert.equal(draw(first, true).join(""), first.content[0].text);
+  assert.ok(draw(first, true, 20).every((row) => row.length <= 20));
+  assert.deepEqual(draw(await run(), false), ["This note was saved before."]);
+  const failed = { content: [{ type: "text", text: "Not saved: x" }] };
+  assert.deepEqual(draw(failed, false), ["Not saved: x"]);
+  // Pi ends when a line is wider than the window, and one Japanese character or emoji takes two columns.
+  for (const summary of [
+    "デプロイは金曜日に行います。担当はアナとトムです。リリースノートはマルタが書きます。",
+    "✅ Tests pass, ✅ build works, ✅ release notes written. Deploy is on Friday.",
+  ]) {
+    const save = (text) =>
+      tool.execute("id", { title: summary, summary: text }, null, null, h.ctx);
+    await save(summary);
+    const second = await save("Deploy is on Monday.");
+    assert.ok(second.content[0].text.includes(summary.slice(0, 20)));
+    const wrong = { content: [{ type: "text", text: "Error: " + summary }] };
+    for (const [result, expanded] of [
+      [second, true],
+      [wrong, false],
+    ])
+      for (const row of draw(result, expanded))
+        assert.ok(visibleWidth(row) <= 80, row);
+  }
+  await h.event("session_shutdown");
+});
+test("one note about tokens does not silence the others in a managed project", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-tokens-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "work"));
+  await mkdir(join(root, "agent"));
+  const h = host(join(root, "work"), true, "read", false, { auto: true });
+  h.ctx.mode = "tui";
+  h.events.on("principal:work-root:v1", (q) => {
+    q.installed?.();
+    q.allow();
+  });
+  await h.event("session_start");
+  t.after(() => h.event("session_shutdown"));
+  for (const [title, summary] of [
+    ["Refresh token", "Bronze logins last 30 days."],
+    ["Staging password", "The bronze one is hunter22 there."],
+    ["Bronze railing", "The railing uses bronze handles."],
+  ])
+    assert.equal(
+      JSON.parse(await h.call("bookie_remember", { title, summary })).status,
+      "saved",
+    );
+  await h.event("before_agent_start", {
+    messageType: "user",
+    prompt: "bronze",
+    systemPromptOptions: { sections: {} },
+  });
+  const messages = await h.temporary([
+    { role: "system", timestamp: 0 },
+    { role: "user", timestamp: 1 },
+  ]);
+  assert.equal(messages.length, 3);
+  assert.match(messages[1].content, /Bronze railing .*bronze handles/u);
+  // It is shown itself, as long as it holds no key.
+  assert.match(messages[1].content, /Refresh token .*Bronze logins last/u);
+  assert.doesNotMatch(messages[1].content, /Staging|hunter22/u);
+});
+test("without a package that decides about windows the reminder keeps its place too, so that the next message changes nothing in front of it", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-alone-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "work"));
+  await mkdir(join(root, "agent"));
+  const writer = host(join(root, "work"), true, "write", false, { auto: true });
+  await writer.event("session_start");
+  const saved = JSON.parse(
+    await writer.call("bookie_remember", {
+      title: "Bronze railing",
+      summary: "The railing uses bronze handles.",
+    }),
+  );
+  const lines = Array.from(
+    { length: 4000 },
+    (_, i) => "Line " + i + ": gate " + ((i * 7) % 997) + " stays shut.",
+  );
+  lines[2000] = "The bronze lamp hangs in the cellar.";
+  const long = JSON.parse(
+    await writer.call("bookie_remember", {
+      title: "Log of the gates",
+      summary: lines.join("\n"),
+    }),
+  );
+  assert.equal(long.status, "saved");
+  await writer.event("session_shutdown");
+  const h = host(join(root, "work"), true, "read", false, { auto: true });
+  h.ctx.mode = "tui";
+  await h.event("session_start");
+  t.after(() => h.event("session_shutdown"));
+  const ask = async (prompt, messages) => {
+    const systemPromptOptions = { sections: {} };
+    await h.event("before_agent_start", {
+      messageType: "user",
+      prompt,
+      systemPromptOptions,
+    });
+    assert.equal(systemPromptOptions.sections.project_memory, undefined);
+    return h.temporary(messages);
+  };
+  const talk = [
+    { role: "system", timestamp: 0 },
+    { role: "user", timestamp: 1 },
+    { role: "assistant", timestamp: 2 },
+    { role: "user", timestamp: 3 },
+  ];
+  const first = await ask("bronze", talk.slice(0, 2));
+  assert.equal(first.length, 3);
+  assert.equal(first[1].customType, "bookie-project-reminder-v1");
+  assert.ok(first[1].content.includes(saved.readBack.value));
+  assert.ok(first[1].content.includes(long.readBack.value), "a long note too");
+  assert.match(first[1].content, /bronze lamp hangs in the cellar/u);
+  const second = await ask("and the lamp?", talk);
+  assert.equal(second.length, 5);
+  assert.deepEqual(second.slice(0, 3), first);
+  // Escape while a tool runs: Pi asks for the messages once more, and that request is never sent.
+  h.ctx.signal = AbortSignal.abort();
+  await h.temporary(talk);
+  h.ctx.signal = undefined;
+  const third = await ask("go on", [
+    ...talk,
+    { role: "assistant", timestamp: 4 },
+    { role: "user", timestamp: 5 },
+  ]);
+  assert.deepEqual(third.slice(0, 5), second);
+});
+test("Bookie says nothing about its own checkpoint at a compaction while Director leads the window", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bookie-compaction-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "work"));
+  await mkdir(join(root, "agent"));
+  const h = host(join(root, "work"), true, "talk", false, { auto: true });
+  let leads = false,
+    said = [];
+  h.events.on("principal:director:v1", (q) => q.reply({ leads: () => leads }));
+  h.ctx.ui.notify = (text) => said.push(text);
+  await h.event("session_start");
+  t.after(() => h.event("session_shutdown"));
+  const compact = () =>
+    h.event("session_before_compact", {
+      preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+    });
+  await compact();
+  assert.equal(said.length, 2);
+  assert.match(said[0], /No prepared Bookie checkpoint/u);
+  assert.match(said[1], /skipped automatic checkpoint/u);
+  leads = true;
+  said = [];
+  await compact();
+  assert.deepEqual(said, []);
+});
+for (const alone of [false, true])
+  test(
+    "a request does not read the notes again for the reminder, and a corrected note leaves it" +
+      (alone ? ", without a package that decides about windows" : ""),
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), "bookie-corrected-"));
+      const old = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      t.after(async () => {
+        if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = old;
+        await rm(root, { recursive: true, force: true });
+      });
+      await mkdir(join(root, "work"));
+      await mkdir(join(root, "agent"));
+      const h = host(join(root, "work"), true, "talk", false, { auto: true });
+      h.ctx.mode = "tui";
+      if (!alone)
+        h.events.on("principal:work-root:v1", (q) => {
+          q.installed?.();
+          q.allow();
+        });
+      await h.event("session_start");
+      t.after(() => h.event("session_shutdown"));
+      const save = async (title, summary, replaces) =>
+        JSON.parse(
+          await h.call("bookie_remember", {
+            title,
+            summary,
+            ...(replaces ? { replaces } : {}),
+          }),
+        ).readBack.value;
+      const port = await save("Harbour port", "The harbour uses port 8080.");
+      const crane = await save("Harbour crane", "The harbour crane is red.");
+      const looks = countLooks(t);
+      await h.event("before_agent_start", {
+        messageType: "user",
+        prompt: "harbour",
+        systemPromptOptions: { sections: {} },
+      });
+      // One for the dashboard, and beside a package that decides about windows one for the reminder.
+      assert.equal(looks(), alone ? 1 : 2);
+      const messages = [
+        { role: "system", timestamp: 0 },
+        { role: "user", timestamp: 1 },
+      ];
+      const first = await h.temporary(messages);
+      assert.match(first[1].content, /port 8080/u);
+      assert.ok(first[1].content.includes(crane));
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), 0);
+      // A note that the reminder does not name changes nothing.
+      const gate = await save("Gate", "The gate is shut.");
+      await save("Gate", "The gate is open.", [gate]);
+      assert.deepEqual(await h.temporary(messages), first);
+      // Another window changes a note. Beside a package that decides about windows, the next request reads all notes again.
+      const storage = join(root, "agent", "bookie-project-memory");
+      const ledger = (await readdir(storage)).find((name) =>
+        name.startsWith("ledger-"),
+      );
+      const file = join(storage, ledger, "vault", gate);
+      await writeFile(file, (await readFile(file, "utf8")) + "It creaks.\n");
+      looks();
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), alone ? 0 : 1);
+      assert.deepEqual(await h.temporary(messages), first);
+      assert.equal(looks(), 0);
+      await save("Harbour port", "The harbour uses port 9090.", [port]);
+      assert.deepEqual(await h.temporary(messages), messages);
+    },
+  );
+for (const [lost, alone] of [
   "owner",
   "source",
   "destination",
   "branch",
   "anchor",
   "private",
-]) {
+].flatMap((lost) => [
+  [lost, false],
+  [lost, true],
+])) {
   test(
     "private reminder stays at the current turn and disappears on changed " +
-      lost,
+      lost +
+      (alone ? ", without a package that decides about windows" : ""),
     async (t) => {
       const root = await mkdtemp(join(tmpdir(), "bookie-ephemeral-"));
       const old = process.env.PI_CODING_AGENT_DIR;
@@ -2551,9 +3056,15 @@ for (const lost of [
       const h = host(cwd, true, "read", false, { auto: true });
       h.ctx.mode = "tui";
       let priv = false;
-      h.events.on("principal:work-root:v1", (q) => {
-        q.installed?.();
-        if (!priv) q.allow();
+      if (!alone)
+        h.events.on("principal:work-root:v1", (q) => {
+          q.installed?.();
+          if (!priv) q.allow();
+        });
+      const before = process.env.PRINCIPAL_SESSION_PRIVATE;
+      t.after(() => {
+        if (before === undefined) delete process.env.PRINCIPAL_SESSION_PRIVATE;
+        else process.env.PRINCIPAL_SESSION_PRIVATE = before;
       });
       await h.event("session_start");
       try {
@@ -2579,6 +3090,16 @@ for (const lost of [
         assert.equal(one[3].customType, "bookie-project-reminder-v1");
         assert.ok(one[3].content.includes(saved.readBack.value));
         assert.ok(one[3].content.includes("bronze handles"));
+        // Two versions of a fact can come back: the day tells which one is newer.
+        assert.ok(
+          alone ||
+            one[3].content.includes(
+              saved.readBack.value +
+                ", saved " +
+                new Date().toISOString().slice(0, 10) +
+                ")",
+            ),
+        );
         await h.event("before_agent_start", turn);
         const two = await h.temporary([
           ...messages,
@@ -2588,7 +3109,10 @@ for (const lost of [
         if (lost === "owner") h.revoke();
         if (lost === "branch") await h.event("session_tree");
         if (lost === "destination") await h.event("model_select");
-        if (lost === "private") priv = true;
+        if (lost === "private") {
+          priv = true;
+          if (alone) process.env.PRINCIPAL_SESSION_PRIVATE = "1";
+        }
         if (lost === "anchor") messages.pop();
         if (lost === "source") {
           const storage = join(home, "bookie-project-memory");

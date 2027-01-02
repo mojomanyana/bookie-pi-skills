@@ -1,5 +1,39 @@
 # pi-bookie-core release notes
 
+## [1.6.0-v4.3]
+
+### Long notes and large vaults
+
+- A checkpoint text can have 400,000 bytes instead of 24,000, and any number of fragments. When a text is too large, `prepareCheckpoint` returns its size in `bytes`.
+- Recall and prepared contexts read the whole vault, up to 50,000 concepts and 512 MiB, instead of 2,000 concepts and 16 MiB.
+- `searchVault`, `recallVault` and `suggestVault` take an `offset` for the next page. In a long note the excerpt shows the place of the match, and `excerptOffset` says where it stands.
+- `inspectConcept` takes a `contentOffset` and returns `nextOffset`. The new `inspectConcepts` reads several paths in one scan.
+- A prepared context holds 200 notes and 1 MiB of text, instead of 16 notes and 48,000 bytes. A selected export holds the same.
+- A statement in the timeline may rest on up to 100 others instead of twelve.
+
+### Corrected notes
+
+- A note can name the notes it replaces in `bookie.replaces`. Search, recall, suggestions and exact reads report `replacedBy` for the older ones. `searchVault` and `recallVault` leave them out with `currentOnly`, and the reminder never shows them.
+- Only a note that the caller may see replaces another. For this `searchVault` also takes `include`, like `recallVault`.
+
+### Passwords and keys
+
+- The detector also knows keys of npm, GitLab, Hugging Face, PyPI and SendGrid, signed web tokens, signed addresses, webhook addresses, and passwords in a sentence or a command. Ordinary notes about tokens, passwords and model limits pass, and so does code such as `OpenAI(api_key=key)`.
+- A note of an earlier version that seems to hold a key now is withheld: the reminder, prepared contexts and selected exports leave it out or answer `policy`. It no longer blocks the other notes of a commit. `exportCanonicalJsonl` still refuses the whole vault as long as it holds such a note.
+
+### Reminder index
+
+- `queryVaultFts` answers the same whoever searched with this index file before. Callers with different `allowedSensitivities` can share one file, but each change between them reads the notes of the other classes again.
+- The index reads whole notes and considers up to 200 different words of a query. It has tables of its own in the same file. Those of earlier versions stay for the way back; only the old text of changed and deleted notes is removed from them.
+
+### Task history and links
+
+- One archive holds 256 MiB, 5,000 tasks and 500,000 entries.
+- A file or a note that seems to hold a key no longer stops an archive, neither when it is exported nor when it is imported or read. Only that one is left out: a file stays in the list with its name, size and digest and is marked `withheld` instead of its `data`; for a note `memory.limited` is set. An import returns the number of both in `leftOut`, and `withheldFiles` counts the files of an archive. Archives of earlier versions can be read. An earlier version refuses an archive with a file marked in this way.
+- A full list of producer references makes room by forgetting the oldest ones that no note names and no control uses.
+
+Existing vaults and task histories need no migration.
+
 ## [1.6.0-v4.2]
 
 - Companion release for pi-bookie 1.6.0-v4.2. Core behavior is unchanged.

@@ -33,12 +33,6 @@ export interface RecallVaultOptions extends SearchVaultOptions {
   readonly onEmptySource?: (
     current: (signal?: AbortSignal) => Promise<boolean>,
   ) => void;
-  /** Host-owned visibility predicate, applied before counting or top-K selection. */
-  readonly include?: (
-    record: FilesystemConceptSignals & {
-      readonly source: FilesystemConceptSource;
-    },
-  ) => boolean;
 }
 
 export interface FilesystemRecallHit extends Omit<
@@ -95,6 +89,16 @@ export interface FilesystemQueryOptions {
 }
 
 export interface SearchVaultOptions extends FilesystemQueryOptions {
+  /** Leave out notes that a later one replaces, before counting and top-K selection. */
+  readonly currentOnly?: boolean;
+  /** Host-owned visibility predicate, applied before counting or top-K selection. A note that it refuses replaces none either. */
+  readonly include?: (
+    record: FilesystemConceptSignals & {
+      readonly source: FilesystemConceptSource;
+    },
+  ) => boolean;
+  /** Leave out this many hits of the same order: the ones that earlier pages showed. */
+  readonly offset?: number;
   readonly maxResults?: number;
   readonly maxExcerptBytes?: number;
   readonly maxTotalTextBytes?: number;
@@ -102,6 +106,8 @@ export interface SearchVaultOptions extends FilesystemQueryOptions {
 
 export interface InspectConceptOptions extends FilesystemQueryOptions {
   readonly maxContentBytes?: number;
+  /** Begin at this byte of the source. A number inside a character goes back to its beginning. */
+  readonly contentOffset?: number;
 }
 
 export interface FilesystemConceptSource {
@@ -126,6 +132,8 @@ export interface FilesystemConceptSignals {
   };
   readonly verification: "present" | "absent";
   readonly staleAfter: string | null;
+  /** The later note that replaces this one. A search with `include` names only one that passes it. */
+  readonly replacedBy?: string;
   readonly untrusted: true;
 }
 
@@ -135,6 +143,8 @@ export interface FilesystemSearchHit extends FilesystemConceptSignals {
   readonly titleTruncated: boolean;
   readonly matchedField: "title" | "body";
   readonly excerpt: string;
+  /** Where the excerpt stands in the source, in bytes. Absent when it is the beginning of the text, or the title. */
+  readonly excerptOffset?: number;
   readonly excerptTruncated: boolean;
 }
 
@@ -159,6 +169,11 @@ export interface InspectConceptSuccess extends FilesystemConceptSignals {
   readonly sourceText: string;
   readonly sourceByteLength: number;
   readonly returnedByteLength: number;
+  /** Where sourceText begins, in bytes. Present when a part was asked for. */
+  readonly contentOffset?: number;
+  /** Where the next part begins. Absent when sourceText reaches the end. */
+  readonly nextOffset?: number;
+  /** The source goes on behind sourceText. */
   readonly sourceTruncated: boolean;
   readonly handling: "ordinary" | "excluded";
   readonly rejectedConcepts: number;

@@ -15,6 +15,7 @@ import {
 } from "./disclosure-authority.js";
 import type { createManagedMemory } from "./managed-memory.js";
 import { nestedBinding } from "./managed-vault.js";
+import { tellUser } from "./director-here.js";
 import { loadEcosystemConfig } from "./ecosystem-config.js";
 import { wrapUntrustedSource } from "./untrusted-text.js";
 
@@ -122,6 +123,7 @@ async function authorize(child: Binding, parent: Parent) {
       const score = (text: string) =>
         [...tokens(text)].filter((w) => query.has(w)).length;
       const best = scan.results
+        .filter((hit) => !hit.replacedBy)
         .map((hit) => ({ hit, n: score(hit.title) * 2 + score(hit.excerpt) }))
         .sort((a, b) => b.n - a.n);
       const notes = [];
@@ -278,9 +280,7 @@ export function registerSubprojectRecall(
       if (ev.messageType !== "user" || !eligible(ctx)) return;
       armed = true;
       // Local-only, transient ranking. No text enters the permission, telemetry or index.
-      query = new Set(
-        [...tokens((ev.prompt ?? "").slice(0, 4096))].slice(0, 96),
-      );
+      query = tokens(ev.prompt ?? "");
     } catch {
       clear();
     }
@@ -418,7 +418,9 @@ export function registerSubprojectRecall(
         check();
         if (!content) {
           armed = false;
-          ctx.ui.notify(
+          tellUser(
+            pi,
+            ctx,
             "Bookie found no eligible excerpts in the selected subproject.",
             "info",
           );
@@ -467,7 +469,9 @@ export function registerSubprojectRecall(
         grant = undefined;
         clear();
         try {
-          ctx.ui.notify(
+          tellUser(
+            pi,
+            ctx,
             "Bookie kept subproject history separate. Access changed or recall could not be verified.",
             "warning",
           );

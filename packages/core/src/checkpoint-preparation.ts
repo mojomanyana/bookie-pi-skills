@@ -33,7 +33,11 @@ import {
   DEFAULT_MAX_YAML_DEPTH,
 } from "./concept-loader.js";
 
-export const MAX_CHECKPOINT_PREVIEW_BYTES = 24_000;
+/**
+ * The most text that one note can have, in UTF-8 bytes. A note file above 1 MiB makes every reader refuse the whole
+ * store, and far above this size the check of its Markdown can run out of time.
+ */
+export const MAX_CHECKPOINT_PREVIEW_BYTES = 400_000;
 
 export const CHECKPOINT_SECTIONS = [
   "outcome",
@@ -75,6 +79,8 @@ export type PrepareCheckpointFailureReason =
 export interface PrepareCheckpointFailure {
   readonly ok: false;
   readonly reason: PrepareCheckpointFailureReason;
+  /** The size of the text in UTF-8 bytes, when it was too long for one note. */
+  readonly bytes?: number;
 }
 
 export interface CheckpointPreview {
@@ -110,7 +116,8 @@ export type PrepareCheckpointResult =
   PrepareCheckpointFailure | PrepareCheckpointSuccess;
 
 const REQUIRED_SECTIONS = CHECKPOINT_SECTIONS.slice(0, 7);
-const MAX_CHECKPOINT_FRAGMENTS = 128;
+/** Many small pieces need far more room than their text. Only a faulty request is larger. */
+const MAX_REQUEST_BYTES = 8 * DEFAULT_MAX_CONCEPT_BYTES;
 const headings: Readonly<Record<CheckpointSection, string>> = {
   outcome: "Outcome",
   "changed-artifacts": "Changed artifacts",
@@ -134,8 +141,13 @@ function directoryIdentity(path: string, metadata: BigIntStats) {
 
 function failure(
   reason: PrepareCheckpointFailureReason,
+  bytes?: number,
 ): PrepareCheckpointFailure {
-  return Object.freeze({ ok: false, reason });
+  return Object.freeze({
+    ok: false,
+    reason,
+    ...(bytes === undefined ? {} : { bytes }),
+  });
 }
 
 function exactKeys(
@@ -194,7 +206,7 @@ export async function prepareCheckpoint(
     maxConceptBytes: DEFAULT_MAX_CONCEPT_BYTES,
     maxYamlDepth: DEFAULT_MAX_YAML_DEPTH,
   };
-  const cloned = cloneYamlInput(request, limits, DEFAULT_MAX_CONCEPT_BYTES);
+  const cloned = cloneYamlInput(request, limits, MAX_REQUEST_BYTES);
   if (!cloned.ok)
     return failure(cloned.reason === "bounds" ? "bounds" : "input");
   if (!isObject(cloned.value)) return failure("input");
@@ -210,9 +222,6 @@ export async function prepareCheckpoint(
     snapshot.fragments.length === 0
   ) {
     return failure("input");
-  }
-  if (snapshot.fragments.length > MAX_CHECKPOINT_FRAGMENTS) {
-    return failure("bounds");
   }
 
   const fragments: CheckpointFragment[] = [];
@@ -296,12 +305,9 @@ export async function prepareCheckpoint(
     included.set(fragment.section, values);
   }
   const bodyText = renderBody(included, sectionsPresent);
-  if (
-    utf8ByteLength(bodyText) > MAX_CHECKPOINT_PREVIEW_BYTES ||
-    utf8ByteLength(bodyText) + 8 > DEFAULT_MAX_CONCEPT_BYTES
-  ) {
-    return failure("bounds");
-  }
+  const bodyBytes = utf8ByteLength(bodyText);
+  if (bodyBytes > MAX_CHECKPOINT_PREVIEW_BYTES)
+    return failure("bounds", bodyBytes);
   throwIfAborted(signal);
   if (!(await verifyTrackedPaths(tracker, signal))) return failure("manifest");
 

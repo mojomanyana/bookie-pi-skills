@@ -18,7 +18,12 @@ jobs:
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
+      # Stops here unless the whole tag is the version of every package that is published below.
+      - id: label
+        run: |
+          label=$(node scripts/release-tag.mjs "$GITHUB_REF_NAME" packages/core/package.json packages/pi-extension/package.json)
+          echo "label=$label" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm run check
-      - run: npm publish ./packages/core --provenance --access public --tag "${{ contains(github.ref_name, '-v4.') && 'principal-v4' || 'latest' }}"
-      - run: npm publish ./packages/pi-extension --provenance --access public --tag "${{ contains(github.ref_name, '-v4.') && 'principal-v4' || 'latest' }}"
+      - run: npm publish ./packages/core --provenance --access public --tag "${{ steps.label.outputs.label }}"
+      - run: npm publish ./packages/pi-extension --provenance --access public --tag "${{ steps.label.outputs.label }}"

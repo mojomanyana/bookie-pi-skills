@@ -3,6 +3,12 @@ import test from "node:test";
 import { isDeliveryUrl, mentionsDeliveryUrl } from "../dist/delivery-url.js";
 
 const guide = "https://web.dev/learn/css";
+/** The long table of an ordinary reply. */
+const rows = (count) =>
+  Array.from(
+    { length: count },
+    (_, n) => `| src/app-${n}.ts | [r${n}](https://example.org/r/${n}) | ok |`,
+  ).join("\n");
 
 test("accepts a clean publisher URL and declines unsuitable addresses without rewriting the link", () => {
   for (const url of [
@@ -56,8 +62,14 @@ test("recognizes the exact destination of a visible bare, Markdown or reference 
     "[Read the guide](" + guide + ")",
     "[Read the guide](<" + guide + '> "From the publisher")',
     "[Learn][guide].\n\n[guide]: " + guide,
+    "x".repeat(66000) + " " + guide,
+    // Too long for the parser: every link in the text counts.
+    "x".repeat(400_000) + " " + guide,
+    "* ".repeat(20_000) + guide,
+    rows(3_000) + "\n\n[Read the guide](" + guide + "), please.",
+    rows(3_000) + "\n| **" + guide + "**|[a](https://example.org/a)|",
   ]) {
-    assert.equal(mentionsDeliveryUrl(text, guide), true, text);
+    assert.equal(mentionsDeliveryUrl(text, guide), true, text.slice(0, 150));
   }
   for (const text of [
     guide + "-advanced",
@@ -74,9 +86,27 @@ test("recognizes the exact destination of a visible bare, Markdown or reference 
     '<a href="https://other.example.org">' + guide + "</a>",
     "`" + guide + "`",
     "```\n" + guide + "\n```",
-    "x".repeat(66000) + " " + guide,
-    "* ".repeat(1500) + guide,
+    rows(3_000) + "\n" + guide + "-advanced",
+    rows(3_000) + "\n[a](https://redirect.example.org/?target=" + guide + ")",
   ]) {
     assert.equal(mentionsDeliveryUrl(text, guide), false, text.slice(0, 150));
+  }
+});
+
+test("a reply that is made to be slow does not hold up the session, and its link still counts", () => {
+  for (const text of [
+    "- ".repeat(14_000) + "a",
+    "1. ".repeat(14_000) + "a",
+    ("- ".repeat(8) + "a\n\n").repeat(10_000),
+    "- a\n\n".repeat(60_000),
+    Array.from({ length: 600 }, (_, n) => "  ".repeat(n) + "- a").join("\n"),
+    "https://a" + ".".repeat(200_000) + "x",
+    "https://a" + "!".repeat(200_000) + "x",
+  ]) {
+    // The time of the processor: a busy computer makes the clock say more.
+    const began = process.threadCpuUsage();
+    assert.equal(mentionsDeliveryUrl(text + "\n\n" + guide, guide), true);
+    const { user, system } = process.threadCpuUsage(began);
+    assert.ok(user + system < 3_000_000, text.slice(0, 50));
   }
 });

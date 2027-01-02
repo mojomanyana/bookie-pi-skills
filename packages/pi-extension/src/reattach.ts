@@ -88,7 +88,6 @@ async function contents(candidate: MovedProject) {
       },
       {
         maxResults: 1,
-        maxTotalConceptBytes: 16 * 1024 * 1024,
         include: allows,
       },
     );

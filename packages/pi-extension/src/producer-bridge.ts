@@ -14,6 +14,7 @@ import type {
   createCaptureAuthority,
   ReferenceCaptureGrant,
 } from "./capture-authority.js";
+import { directorHere, tellUser } from "./director-here.js";
 import { readEcosystemConfig } from "./ecosystem-config.js";
 const EVENT = "pi-daddy:operation-artifacts:v1",
   READY = "pi-daddy:operation-artifact-ready:v1";
@@ -30,6 +31,14 @@ export class ProducerReadError extends Error {
       | "unavailable",
   ) {
     super("Producer reference unavailable.");
+  }
+}
+/** Bookie makes room for new references by itself, except when notes name every one of them. */
+class ReferencesFull extends Error {
+  constructor() {
+    super(
+      "Bookie keeps 1024 links between notes and the results of specialists and research, and the notes of this project use all of them. New results are kept as before, but new notes cannot link to them.",
+    );
   }
 }
 export function requestProducer(
@@ -255,7 +264,10 @@ export function registerProducerBridge(
     await authority();
     const value = record(reference, instance),
       state = await readRecallState(grant.vault.root);
-    if (!state.ok) throw Error("Bookie recall controls unavailable.");
+    if (!state.ok)
+      throw Error("Bookie recall controls unavailable.", {
+        cause: state.reason,
+      });
     const result = await registerProducerReference(
       grant.vault.root,
       {
@@ -284,7 +296,12 @@ export function registerProducerBridge(
         },
       },
     );
-    if (!result.ok) throw Error("Bookie reference registration refused.");
+    if (!result.ok)
+      throw result.reason === "bounds"
+        ? new ReferencesFull()
+        : Error("Bookie reference registration refused.", {
+            cause: result.reason,
+          });
     if (emitActivity && result.outcome === "registered") {
       try {
         pi.events?.emit?.("pi-daddy:ecosystem-activity:v1", {
@@ -388,9 +405,11 @@ export function registerProducerBridge(
     }
     await grant.assertCurrent();
     await guard?.();
-    if (!guard || registered || reused || issues || uncertain || !complete)
+    const whole = complete && issues === 0;
+    // The automatic one speaks only of what is new or missing, and not when Director speaks for all packages.
+    if (!guard || ((registered || !whole) && !directorHere(pi)))
       ctx.ui.notify(
-        `Bookie ${guard ? "automatic review" : "producer"} sync ${complete && issues === 0 ? "complete" : "partial"}: ${registered} registered, ${reused} reused, ${uncertain} unfinished admissions, ${issues} unavailable entries. No children launched.`,
+        `Bookie ${guard ? "automatic review" : "producer"} sync ${whole ? "complete" : "partial"}: ${registered} registered, ${reused} reused, ${uncertain} unfinished admissions, ${issues} unavailable entries. No children launched.`,
         "info",
       );
     return !complete;
@@ -398,6 +417,9 @@ export function registerProducerBridge(
   const MAX_AUTO_BATCHES = 16;
   let generation = 0;
   let pendingManagedSync = false;
+  let triedAgain = false;
+  let saidFull = false;
+  let saidBroken = false;
   function schedule() {
     const ctx = context,
       run = ++generation;
@@ -417,12 +439,33 @@ export function registerProducerBridge(
         if (!(await serial(() => sync(ctx, guard, seenCursors)))) break;
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
-    })().catch(() => {
+    })().catch((error) => {
       if (current()) {
         continuation = undefined;
+        // These pass by themselves: Daddy's answer came too late on a busy computer ("unavailable"), Windows did not
+        // let the list be replaced while another program read it ("io"), or another window changed it ("stale").
+        const reason =
+          error instanceof ProducerReadError ? error.code : error?.cause;
+        if (!triedAgain && /unavailable$|^(?:io|stale)$/.test(String(reason))) {
+          triedAgain = true;
+          setTimeout(() => current() && schedule(), 10_000).unref?.();
+          return;
+        }
+        const full = error instanceof ReferencesFull;
+        // Nothing is lost when a sync did not finish: Daddy keeps the results, and the next one finds them. Beside Director
+        // only a damaged list is said, and once, for that does not get better by itself.
+        const led = directorHere(pi);
+        const quiet = led && (reason !== "invalid-state" || saidBroken);
+        if (full ? saidFull : quiet) return;
+        saidFull ||= full;
+        saidBroken ||= led && !full;
         try {
-          ctx.ui.notify(
-            "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.",
+          tellUser(
+            pi,
+            ctx,
+            full
+              ? error.message
+              : "Bookie could not finish automatic review sync. Check capture settings or use /bookie-capture sync.",
             "warning",
           );
         } catch {
@@ -494,7 +537,9 @@ export function registerProducerBridge(
         return;
       }
       try {
-        ctx.ui.notify(
+        tellUser(
+          pi,
+          ctx,
           "Bookie reference capture incomplete; use /bookie-capture sync to retry without dispatch.",
           "warning",
         );
@@ -506,6 +551,7 @@ export function registerProducerBridge(
   const bind = (_event: unknown, ctx: ExtensionContext) => {
     epoch++;
     generation++;
+    saidFull = saidBroken = false;
     continuation = undefined;
     context = ctx;
     if (pendingManagedSync) {
@@ -565,7 +611,6 @@ export function registerProducerBridge(
         const currentOwner = await owner(ctx);
         const matches = ctx.sessionManager
           .getBranch()
-          .slice(-2048)
           .filter(
             (e) =>
               e.type === "message" &&

@@ -4,16 +4,21 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { ProjectNote } from "./remember.js";
 import { markedOpenChoice } from "./open-choice.js";
-import { mentionsDeliveryUrl } from "./delivery-url.js";
+import { linksIn } from "./delivery-url.js";
 import { scoutDeliveryUrls } from "./scout-delivery.js";
+import { tellUser } from "./director-here.js";
 
 interface MemoryScope {
   // Async delivery saves consume completion only, never expose an early read-back receipt.
   save(note: ProjectNote, signal?: AbortSignal): Promise<unknown>;
 }
 type Resource = ProjectNote & { deliveryUrl: string };
-type Pending = { note: Resource; scope: MemoryScope };
-const MAX_DELIVERIES = 16;
+type Pending = { note: ProjectNote; scope: MemoryScope };
+/**
+ * This many links of a research become notes of their own. Each save looks at all notes, so the other links of a long
+ * list share one more.
+ */
+const MAX_OWN_NOTES = 16;
 
 export function registerDeliveryHandoff(
   pi: ExtensionAPI,
@@ -24,7 +29,7 @@ export function registerDeliveryHandoff(
         sessionId: string;
         cwd: string;
         controller: AbortController;
-        explicit: Map<string, Pending>;
+        explicit: Map<string, Pending & { note: Resource }>;
         scout: Map<string, { scope: MemoryScope; urls: Set<string> }>;
       }
     | undefined;
@@ -62,9 +67,8 @@ export function registerDeliveryHandoff(
     if (!urls.length) return;
     try {
       const scope = await bind(ctx);
-      if (current(ctx) === active && active.scout.size < MAX_DELIVERIES) {
+      if (current(ctx) === active)
         active.scout.set(event.toolCallId, { urls: new Set(urls), scope });
-      }
     } catch {
       // A workspace without managed memory can still use Scout.
     }
@@ -112,17 +116,29 @@ export function registerDeliveryHandoff(
       }
       // A reply-wide choice belongs to a single delivered item. Ambiguous
       // multi-resource handoffs must identify each choice in its own note.
-      const delivered: Pending[] = [];
-      for (const [url, pending] of candidates) {
-        if (blocks.some((block) => mentionsDeliveryUrl(block.text, url))) {
-          delivered.push(pending);
-          if (delivered.length === MAX_DELIVERIES) break;
-        }
-      }
+      const links = new Set(blocks.flatMap(({ text }) => [...linksIn(text)]));
+      // The notes that the model wrote come first.
+      const delivered = [...candidates]
+        .filter(([url]) => links.has(url))
+        .map(([, pending]) => pending);
+      const [other, ...others] = delivered.splice(
+        Math.max(MAX_OWN_NOTES, active.explicit.size),
+      );
+      if (other)
+        delivered.push({
+          scope: other.scope,
+          note: {
+            title: "Shared resources",
+            summary: `Public research references included in Pi’s reply:\n\n${[
+              other,
+              ...others,
+            ]
+              .map(({ note }) => `- ${note.deliveryUrl}\n`)
+              .join("")}`,
+          },
+        });
       const replyChoice =
-        delivered.length === 1 &&
-        blocks.reduce((length, block) => length + block.text.length + 2, 0) <=
-          65536
+        delivered.length === 1
           ? markedOpenChoice(blocks.map((block) => block.text).join("\n\n"))
           : undefined;
       for (const item of delivered) {
@@ -136,7 +152,12 @@ export function registerDeliveryHandoff(
                   ...(item.note.nextAction
                     ? { nextAction: item.note.nextAction }
                     : {}),
-                  deliveryUrl: item.note.deliveryUrl,
+                  ...(item.note.replaces
+                    ? { replaces: item.note.replaces }
+                    : {}),
+                  ...(item.note.deliveryUrl
+                    ? { deliveryUrl: item.note.deliveryUrl }
+                    : {}),
                   openChoice: replyChoice,
                 }
               : item.note,
@@ -144,7 +165,9 @@ export function registerDeliveryHandoff(
           );
         } catch {
           if (!active.controller.signal.aborted)
-            ctx.ui.notify(
+            tellUser(
+              pi,
+              ctx,
               "Bookie could not confirm saving the shared resource for the next session.",
               "warning",
             );
@@ -162,8 +185,7 @@ export function registerDeliveryHandoff(
       note: Resource,
     ) {
       const active = current(ctx);
-      if (!active || active.explicit.size >= MAX_DELIVERIES)
-        throw Error("Resource handoff unavailable.");
+      if (!active) throw Error("Resource handoff unavailable.");
       active.explicit.set(callId, { scope, note });
       return "pending final reply";
     },

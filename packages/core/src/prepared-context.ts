@@ -6,6 +6,7 @@ import { scanVaultForQuery } from "./vault-query-scan.js";
 import { validationLimits } from "./vault-limits.js";
 import { exportCanonicalJsonl } from "./canonical-export.js";
 import type { CanonicalJsonlRecordV1 } from "./canonical-export-model.js";
+import { DEFAULT_MAX_CONCEPT_BYTES } from "./concept-loader.js";
 import { containsDetectedSecret } from "./vault-secret-detection.js";
 import {
   matchesExcludedPath,
@@ -15,7 +16,6 @@ import {
 } from "./vault-filesystem.js";
 import { throwIfAborted } from "./vault-cancellation.js";
 import {
-  RECALL_SCAN_LIMITS,
   inspectRecallScope,
   readRecallManifest,
   recallFailure,
@@ -37,7 +37,10 @@ import type {
   RecallState,
 } from "./recall-model.js";
 
-const MAX_CONTEXT_BUNDLE_BYTES = 262_144;
+/** The text of all selected notes together. Whoever reads it gets it in parts. */
+export const MAX_CONTEXT_TEXT_BYTES = 1_048_576;
+export const MAX_SELECTED_NOTES = 200;
+const MAX_CONTEXT_BUNDLE_BYTES = 8_388_608;
 type ScopedInput = Omit<ContextInput, "representation"> & {
   readonly representation:
     ContextInput["representation"] | "canonical-jsonl-record/v1";
@@ -151,7 +154,7 @@ function validRequest(request: unknown): request is PrepareContextRequest {
     !validRevision(request.project) ||
     !Array.isArray(request.selectors) ||
     request.selectors.length < 1 ||
-    request.selectors.length > 16 ||
+    request.selectors.length > MAX_SELECTED_NOTES ||
     Object.keys(request).some(
       (key) =>
         ![
@@ -198,7 +201,7 @@ function validRequest(request: unknown): request is PrepareContextRequest {
       (typeof value !== "number" ||
         !Number.isSafeInteger(value) ||
         value < 1 ||
-        value > 48_000)
+        value > MAX_CONTEXT_TEXT_BYTES)
     )
       return false;
   }
@@ -282,8 +285,8 @@ async function prepareInputs(
   const manifest = await readRecallManifest(scope.root, options);
   if (!manifest.ok || manifest.manifestRevision !== scope.manifestRevision)
     return recallFailure("stale");
-  const maxContent = captured.maxContentBytes ?? 12_000,
-    maxTotal = captured.maxTotalBytes ?? 24_000;
+  const maxContent = captured.maxContentBytes ?? MAX_CONTEXT_TEXT_BYTES,
+    maxTotal = captured.maxTotalBytes ?? MAX_CONTEXT_TEXT_BYTES;
   const selection = new Map(
     captured.selectors.map((selector) => [selector.path, selector]),
   );
@@ -292,13 +295,13 @@ async function prepareInputs(
   const inputs = new Map<string, ScopedInput>();
   const blockedIdentities = new Set<string>();
   const privateIdentities = new Set<string>();
-  let issue:
-    "scope" | "policy" | "suppressed" | "source-changed" | "bounds" | undefined;
+  let issue: "scope" | "policy" | "suppressed" | "source-changed" | undefined;
+  let tooLarge = 0;
   const working = captured.source?.mode !== "committed";
   try {
     const scan = await scanVaultForQuery({
       rootPath: scope.root,
-      limits: validationLimits(RECALL_SCAN_LIMITS),
+      limits: validationLimits({}),
       ...(signal === undefined ? {} : { signal }),
       visit(concept) {
         const suppressed = controlBlocks(state.state, scope, concept.uid);
@@ -464,8 +467,12 @@ async function prepareInputs(
               issue = "source-changed";
               return;
             }
+            if (containsDetectedSecret(record)) {
+              issue = "policy";
+              return;
+            }
             if (fullRecords && bytes.byteLength > maxContent) {
-              issue = "bounds";
+              tooLarge += bytes.byteLength;
               return;
             }
             inputs.set(
@@ -489,7 +496,11 @@ async function prepareInputs(
             );
           },
         },
-        { ...RECALL_SCAN_LIMITS, ...(signal === undefined ? {} : { signal }) },
+        {
+          // Only the selected notes are judged, above: another one that seems to hold a key does not block them.
+          secretPolicy: "allow-unchecked",
+          ...(signal === undefined ? {} : { signal }),
+        },
       );
       if (
         !exported.ok ||
@@ -499,6 +510,7 @@ async function prepareInputs(
         return recallFailure("unavailable");
     }
     if (issue) return recallFailure(issue);
+    if (tooLarge > 0) return { ...recallFailure("bounds"), bytes: tooLarge };
     if (inputs.size !== selection.size) return recallFailure("unavailable");
     const ordered = captured.selectors.map((selector) =>
       inputs.get(selector.path)!,
@@ -532,18 +544,18 @@ async function prepareInputs(
           if (input.text.includes(identity)) return recallFailure("policy");
       }
     }
-    if (
-      ordered.reduce((size, input) => size + Buffer.byteLength(input.text), 0) >
-      maxTotal
-    )
-      return recallFailure("bounds");
+    const total = ordered.reduce(
+      (size, input) => size + Buffer.byteLength(input.text),
+      0,
+    );
+    if (total > maxTotal) return { ...recallFailure("bounds"), bytes: total };
     const tracker = createPathTracker();
     for (const input of ordered) {
       const metadata = currentIdentities.get(input.uid)!;
       const latest = await readSafeBoundedFile(
         scope.root,
         metadata.path.slice(1),
-        validationLimits(RECALL_SCAN_LIMITS).maxConceptBytes,
+        DEFAULT_MAX_CONCEPT_BYTES,
         signal,
         tracker,
       );
@@ -634,10 +646,10 @@ export async function prepareCanonicalExport(
     (request.maxBytes !== undefined &&
       (!Number.isSafeInteger(request.maxBytes) ||
         request.maxBytes < 1 ||
-        request.maxBytes > 24_000))
+        request.maxBytes > MAX_CONTEXT_TEXT_BYTES))
   )
     return recallFailure("input");
-  const maxBytes = request.maxBytes ?? 24_000;
+  const maxBytes = request.maxBytes ?? MAX_CONTEXT_TEXT_BYTES;
   const result = await prepareInputs(
     root,
     {
@@ -689,12 +701,12 @@ export async function revalidateContext(
       !isObject(bundle) ||
       !validRequest(bundle.request) ||
       !Array.isArray(bundle.inputs) ||
-      bundle.inputs.length > 16 ||
+      bundle.inputs.length > MAX_SELECTED_NOTES ||
       bundle.inputs.some(
         (input) =>
           !isObject(input) ||
           typeof input.text !== "string" ||
-          Buffer.byteLength(input.text) > 48_000,
+          Buffer.byteLength(input.text) > MAX_CONTEXT_TEXT_BYTES,
       ) ||
       Buffer.byteLength(JSON.stringify(bundle)) > MAX_CONTEXT_BUNDLE_BYTES ||
       bundle.schemaVersion !== 1 ||

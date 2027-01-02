@@ -74,6 +74,50 @@ export function sourceFor(
   });
 }
 
+/** The notes this one replaces. Only Bookie's own front matter counts, never the text of a note. */
+export function replacedPaths(
+  frontmatter: Readonly<Record<string, unknown>>,
+): string[] {
+  const bookie = frontmatter.bookie;
+  const paths =
+    typeof bookie === "object" && bookie !== null && "replaces" in bookie
+      ? bookie.replaces
+      : undefined;
+  return Array.isArray(paths)
+    ? paths.filter(
+        (path): path is string =>
+          typeof path === "string" && path.startsWith("/"),
+      )
+    : [];
+}
+
+/** Collects, during one scan, which note a later one replaces. */
+export function laterNotes(
+  include?: (
+    record: FilesystemConceptSignals & {
+      readonly source: FilesystemConceptSource;
+    },
+  ) => boolean,
+) {
+  const later = new Map<string, string>();
+  return {
+    add(concept: ScannedQueryConcept): void {
+      const paths = concept.excluded ? [] : replacedPaths(concept.frontmatter);
+      if (
+        !paths.length ||
+        (include &&
+          !include({ source: sourceFor(concept), ...signalsFor(concept) }))
+      )
+        return;
+      for (const path of paths) later.set(path, concept.sourcePath);
+    },
+    of(path: string): { readonly replacedBy?: string } {
+      const replacedBy = later.get(path);
+      return replacedBy === undefined ? {} : { replacedBy };
+    },
+  };
+}
+
 export function signalsFor(
   concept: ScannedQueryConcept,
 ): FilesystemConceptSignals {

@@ -1,9 +1,13 @@
+import { knownKeys, packageKeys } from "./secret-notes.mjs";
+
 export const secretPlaceholdersV1 = Object.freeze({
   structured: Object.freeze({ api_key: "not-a-secret" }),
   body: [
     "password=${PASSWORD}",
     "api_token=<redacted>",
     "secret=[REDACTED]",
+    "max_tokens: 4096, temperature: 0.2",
+    "Refresh token: rotated every 30 days",
     "",
   ].join("\n"),
 });
@@ -160,6 +164,26 @@ export const secretDetectionV1 = Object.freeze([
   {
     name: "qualified Markdown assignment",
     value: ["Pass", "word (production): CorrectHorseBatteryStaple1!"].join(""),
+    placement: "body",
+  },
+  ...Object.entries(packageKeys).map(([kind, value]) => ({
+    name: `${kind} key`,
+    value,
+    placement: "field",
+  })),
+  {
+    name: "signed web token",
+    value: knownKeys["signed web token"],
+    placement: "field",
+  },
+  {
+    name: "name of two words",
+    value: ["API ", "key: CorrectHorseBatteryStaple1!"].join(""),
+    placement: "body",
+  },
+  {
+    name: "password in a sentence",
+    value: ["The pass", "word is CorrectHorseBatteryStaple1!"].join(""),
     placement: "body",
   },
 ]);

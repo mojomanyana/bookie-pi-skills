@@ -211,6 +211,64 @@ test("search strips cross-project/global diagnostics and undeclared metadata; va
   await assert.rejects(f.read(), /withheld/);
 });
 
+test("a search and a read name the note that replaces another only when its class is allowed", async (t) => {
+  const f = await setup(t);
+  const manifest = join(f.vault, "bookie.yaml");
+  await writeFile(
+    manifest,
+    (await readFile(manifest, "utf8")).replace(
+      "      - public\n",
+      "      - public\n      - internal\n",
+    ),
+  );
+  const old = "/projects/fixture/tasks/task.md";
+  const put = async (name, uid, sensitivity, replaces) => {
+    const path = `/projects/fixture/tasks/${name}.md`;
+    const [, head, ...body] = (
+      await readFile(join(f.vault, old.slice(1)), "utf8")
+    ).split("\n");
+    const value = JSON.parse(head);
+    value.title = `Fixture task ${name}`;
+    Object.assign(value.bookie, { uid, sensitivity, replaces });
+    await writeFile(
+      join(f.vault, path.slice(1)),
+      ["---", JSON.stringify(value), ...body].join("\n"),
+    );
+    return path;
+  };
+  const draft = await put("draft", "TSK-00000000000000000000000401", "public");
+  const final = await put("final", "TSK-00000000000000000000000402", "public", [
+    draft,
+  ]);
+  await put("embargo", "TSK-00000000000000000000000403", "internal", [old]);
+  await f.grant(); // the first class: public
+  const ask = (tool, params) =>
+    f.tools
+      .get(tool)
+      .execute(
+        "ask",
+        { vault: f.vault, ...params },
+        undefined,
+        undefined,
+        f.ctx,
+      );
+  const search = await ask("bookie_search", { query: "Fixture task" });
+  assert.deepEqual(
+    JSON.parse(search.content[0].text).result.results.map((hit) => [
+      hit.source.path,
+      hit.replacedBy,
+    ]),
+    [
+      [draft, final],
+      [final, undefined],
+      [old, undefined],
+    ],
+  );
+  const read = await ask("bookie_read", { selector: "path", value: old });
+  for (const answer of [search, read])
+    assert.doesNotMatch(JSON.stringify(answer), /embargo/u);
+});
+
 test("revoked disclosure after a successful mutation preserves local outcome and warns against blind retry", async (t) => {
   const f = await setup(t);
   await f.grant();
@@ -535,8 +593,8 @@ test("invalid checkpoint metadata stays a visible pre-write failure through cont
   }
   const filter = async () => {
     let result = { messages };
-    for (const handler of f.handlers.get("context") || [])
-      result = await handler(result, f.ctx);
+    for (const handler of f.handlers.get("context_with_system") || [])
+      result = (await handler(result, f.ctx)) ?? result;
     for (let i = 0; i < messages.length; i++) {
       assert.deepEqual(result.messages[i].content, messages[i].content);
       assert.equal(result.messages[i].isError, true);
@@ -575,7 +633,9 @@ test("context preserves fixed uncertain-write warnings but never arbitrary excep
     content: [{ type: "text", text: value.text }],
     details: { secret: "PRIVATE" },
   }));
-  const { messages: filtered } = await handlers.get("context")({ messages });
+  const { messages: filtered } = await handlers.get("context_with_system")({
+    messages,
+  });
   assert.equal(filtered[0].content[0].text, warning);
   assert.match(filtered[1].content[0].text, /reference-only history/);
   assert.match(filtered[2].content[0].text, /reference-only history/);
@@ -608,11 +668,41 @@ test("safe failure remains when a different remembered result loses authority", 
   filter.remember("private", privateBody, async () => {
     throw Error("revoked");
   });
-  const result = await handlers.get("context")({
+  const result = await handlers.get("context_with_system")({
     messages: [safe, privateBody],
   });
   assert.deepEqual(result.messages[0].content, safe.content);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE BODY/);
+});
+
+test("the model reads what to do when a record or a checkpoint holds a key", async () => {
+  const { createBookieContextFilter } =
+    await import("../dist/context-filter.js");
+  const { checkpointPreparationFailureMessage, writeFailureMessage } =
+    await import("../dist/output-guard.js");
+  const handlers = new Map();
+  createBookieContextFilter({
+    on: (name, handler) => handlers.set(name, handler),
+  });
+  const texts = [
+    writeFailureMessage([{ code: "WRITE-SECRET" }]),
+    checkpointPreparationFailureMessage("secret-policy"),
+  ];
+  const { messages } = await handlers.get("context_with_system")({
+    messages: texts.map((text, at) => ({
+      role: "toolResult",
+      toolCallId: String(at),
+      toolName: ["bookie_write", "bookie_checkpoint"][at],
+      isError: true,
+      timestamp: 1,
+      content: [{ type: "text", text }],
+    })),
+  });
+  for (const [at, message] of messages.entries()) {
+    assert.equal(message.content[0].text, texts[at]);
+    assert.match(texts[at], /was written.*a password or an access key/u);
+    assert.match(texts[at], /without the value.*where it is kept/u);
+  }
 });
 
 test("remember native validation feedback never restores arguments or untrusted diagnostic paths", async () => {
@@ -635,12 +725,12 @@ test("remember native validation feedback never restores arguments or untrusted 
     ],
     details: { private: "PRIVATE_DETAILS" },
   };
-  const run = (messages) => handlers.get("context")({ messages });
+  const run = (messages) => handlers.get("context_with_system")({ messages });
   const visible = (await run([native])).messages[0];
   assert.equal(visible.isError, true);
   assert.equal(visible.toolCallId, native.toolCallId);
   assert.equal(visible.details, undefined);
-  assert.match(visible.content[0].text, /summary.*2000/);
+  assert.match(visible.content[0].text, /summary must be text and not empty/);
   assert.doesNotMatch(
     JSON.stringify(visible),
     /PRIVATE|Received arguments|reference-only/,
@@ -692,6 +782,32 @@ test("remember native validation feedback never restores arguments or untrusted 
     assert.match(result.messages[0].content[0].text, /reference-only history/);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
   }
+});
+
+test("a dashboard ticket looks at the memory folder once, after it has read what it guards", async (t) => {
+  const f = await authorityFixture(t);
+  const granted = await f.authority.capture(f.vault, f.ctx, "canonical");
+  f.authority.reset();
+  let looks = 0,
+    replaced = false;
+  const ticket = await f.authority.captureDashboard({
+    scope: granted.scope,
+    vault: {
+      root: f.vault,
+      assertCurrent: async () => {
+        looks++;
+        if (replaced) throw Error("another folder");
+      },
+    },
+  });
+  looks = 0;
+  await ticket.assertCurrent();
+  assert.equal(looks, 1);
+  f.setReadHook((state) => {
+    replaced = true;
+    return state;
+  });
+  await assert.rejects(ticket.assertCurrent, /another folder/);
 });
 
 test("task admission repeats only an observed concurrent directory change and keeps the original ticket", async (t) => {

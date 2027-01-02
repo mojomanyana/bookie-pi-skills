@@ -4,18 +4,22 @@ import { lstat, mkdir, open, realpath } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import {
+  DEFAULT_MAX_BYTES,
   defineTool,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
+  assertTaskFileSet,
   captureTaskFiles,
   exportHistoryArchive,
   importHistoryArchive,
   readImportedHistoryArchive,
   historyText,
   importTaskBundle,
-  inspectConcept,
+  inspectConcepts,
+  MAX_ARCHIVE_ROWS,
+  MAX_ARCHIVE_TASKS,
   maxTaskBundleBytes,
   openTaskHistory,
   publishTaskFiles,
@@ -23,7 +27,8 @@ import {
   taskObservation,
   taskOwners,
   validTaskFilePath,
-  validTaskFileSet,
+  withheldFiles,
+  type CapturedTaskFiles,
   type FileBoundary,
   type TaskHistory,
   type TaskOwner,
@@ -34,11 +39,13 @@ import {
   readArchiveMemory,
 } from "./task-archive-memory.js";
 import { attestTaskEnrollment, taskEnrollment } from "./managed-vault.js";
+import { tellUser } from "./director-here.js";
 import { refreshDispatchProjection } from "./task-history-replay.js";
 import type { createCaptureAuthority } from "./capture-authority.js";
 import {
   DISCLOSURE_WITHHELD,
   type createDisclosureAuthority,
+  type SharedChecks,
 } from "./disclosure-authority.js";
 import type { createBookieContextFilter } from "./context-filter.js";
 import type { createManagedMemory } from "./managed-memory.js";
@@ -53,6 +60,25 @@ type Binding = {
   sessionId: string;
   assertCurrent(requireEnrollment?: boolean): Promise<void>;
 };
+const KEEPS =
+  "Bookie keeps ordinary text files of at most 1 MiB that hold no password or access key.";
+/** Names the files of a selection whose content is not in the file history. */
+function notKept(files: CapturedTaskFiles) {
+  const names = files.manifest.entries
+    .filter((entry) => entry.status === "excluded")
+    .map((entry) => entry.path);
+  return names.length ? ` Not kept: ${names.join(", ")}. ${KEEPS}` : "";
+}
+/** One sentence when the content of a file or a note is not in an archive, otherwise nothing. */
+function leftOut(files: number, notes: number) {
+  const what = [
+    files && `${files} file${files === 1 ? "" : "s"}`,
+    notes && `${notes} note${notes === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return what.length
+    ? ` The content of ${what.join(" and ")} was left out because it seems to hold a password or a key.`
+    : "";
+}
 const unavailable = () =>
   Error("Task history is unavailable for this session and selection.");
 const record = (x: unknown): x is Record<string, unknown> =>
@@ -188,7 +214,7 @@ export function registerTaskHistory(
   }
   const warn = (ctx: ExtensionContext, message: string) => {
     try {
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      if (ctx.hasUI) tellUser(pi, ctx, message, "warning");
     } catch {
       /* Detached UI. */
     }
@@ -221,11 +247,10 @@ export function registerTaskHistory(
         !disclosure.canManage()
       )
         throw unavailable();
-      await capture.assertManaged(selected);
-      await ticket.assertCurrent();
+      await ticket.assertCurrent(); // looks at the same folder
+      capture.assertPermission(selected);
       if (!enabled || generation !== epoch) throw unavailable();
     };
-    await assertCurrent();
     // A store is per managed workspace. No model-supplied root or project enters here.
     const projectId = ticket.scope.project.uid;
     const store = await openTaskHistory({
@@ -276,7 +301,6 @@ export function registerTaskHistory(
       cwd: ctx.cwd,
       sessionId: ctx.sessionManager.getSessionId(),
       async assertCurrent(requireEnrollment = false) {
-        await assertCurrent();
         const enrolled = await taskEnrollment(ctx.cwd);
         if (
           enrolled === "unavailable" ||
@@ -331,7 +355,7 @@ export function registerTaskHistory(
       throw Error("Required pre-edit file could not be captured.");
     const id = await b.store.capture(b.task, files, boundary);
     renew(ctx, b);
-    return id;
+    return { id, notKept: notKept(files) };
   }
   const startup = async (_: unknown, ctx: ExtensionContext) => {
     generation++;
@@ -516,8 +540,15 @@ export function registerTaskHistory(
         edge: Exclude<FileBoundary, { stage: "manual" }>;
       } = { binding: b, paths, edge };
       admissions.set(e.toolCallId, item);
-      const id = await checkpoint(ctx, b, false, paths, protectedTarget, edge);
-      if (id) item.prior = id;
+      const saved = await checkpoint(
+        ctx,
+        b,
+        false,
+        paths,
+        protectedTarget,
+        edge,
+      );
+      if (saved) item.prior = saved.id;
     } catch {
       if (protectedTarget) {
         try {
@@ -529,8 +560,7 @@ export function registerTaskHistory(
         await gap(ctx, b);
         return {
           block: true,
-          reason:
-            "This file has explicit pre-edit protection. Check /bookie-task track or /bookie-task protection.",
+          reason: `This file has explicit pre-edit protection, and it could not be saved before the change, so nothing was changed. ${KEEPS} The user can take it off the list with /bookie-task track, or turn the protection off with /bookie-task protection.`,
         };
       }
       await gap(ctx, b);
@@ -572,25 +602,25 @@ export function registerTaskHistory(
           // Obtain disclosure authority before binding or querying local task history.
           const b = await bind(ctx);
           if (!b) throw unavailable();
-          const guard = async () => {
+          const guard = async (shared?: SharedChecks) => {
             await b.assertCurrent();
-            await ticket.assertCurrent();
+            await ticket.assertCurrent(shared);
             signal?.throwIfAborted();
           };
           await guard();
           if (params.view === "tasks") {
-            const tasks = await b.store.list(101);
-            const data = {
+            const tasks = await b.store.list();
+            const text = shortened({ tasks }, (leftOut) => ({
               untrusted: true,
               selected: { taskId: b.task.taskId, title: b.task.title },
-              tasks: tasks.slice(0, 100),
-              more: tasks.length > 100,
+              tasks,
+              more: leftOut?.tasks ?? 0,
               control:
-                "Use /bookie-task switch to choose another task or /bookie-task rename to name this task.",
-            };
+                "Use /bookie-task switch to see all tasks and choose another, or /bookie-task rename to name this task.",
+            }));
             await guard();
             const result = {
-              content: [{ type: "text" as const, text: JSON.stringify(data) }],
+              content: [{ type: "text" as const, text }],
               details: undefined,
             };
             filter.remember(callId, result, guard);
@@ -598,21 +628,27 @@ export function registerTaskHistory(
           }
           const summary = await b.store.project(b.task);
           const links = await b.store.noteLinks(b.task);
-          const notes = [];
-          for (const item of links.slice(0, 20)) {
-            const note = await inspectConcept(
-              ticket.root,
-              { path: item.path },
-              { maxContentBytes: 1 },
-            );
-            if (
-              note.ok &&
+          const found = await inspectConcepts(
+            ticket.root,
+            new Set(links.map(({ path }) => path)),
+            { maxContentBytes: 1 },
+          );
+          const notes = links.slice(0, 50).filter((item) => {
+            const note = found?.get(item.path);
+            return (
+              note !== undefined &&
               ticket.allows(note) &&
               note.source.sourceHash === item.sourceHash
-            )
-              notes.push(item);
-          }
-          const data = {
+            );
+          });
+          const relationships = await b.store.relationships(b.task);
+          const { children, prerequisites } = relationships;
+          // The newest first, because an answer that is too long loses the end of a list.
+          children.reverse();
+          const observations =
+            params.view === "recent" ? await b.store.recent(b.task, 20) : [];
+          const lists = { children, prerequisites, notes, observations };
+          const rendered = shortened(lists, (leftOut) => ({
             projectId: b.projectId,
             untrusted: true,
             summary,
@@ -623,16 +659,23 @@ export function registerTaskHistory(
                 : "unavailable",
             fileCoverage:
               "Selected files and opted-in normal writes/edits. Shell, bulk edits, external data and protected paths can be outside capture.",
-            relationships: await b.store.relationships(b.task),
+            relationships,
             notes,
-            notesTruncated: links.length > 20,
-            ...(params.view === "recent"
-              ? { observations: await b.store.recent(b.task, 20) }
+            ...(links.length > 50 || leftOut?.notes
+              ? {
+                  notesTruncated: true,
+                  olderNotes:
+                    "More notes are saved for this task. bookie_search finds them.",
+                }
+              : { notesTruncated: false }),
+            ...(params.view === "recent" ? { observations } : {}),
+            ...(leftOut
+              ? {
+                  leftOut,
+                  control: "/bookie-task relations shows all related tasks.",
+                }
               : {}),
-          };
-          const rendered = JSON.stringify(data);
-          if (Buffer.byteLength(rendered) > 48000)
-            throw Error("Task history view exceeds its output bound.");
+          }));
           const result = {
             content: [{ type: "text" as const, text: rendered }],
             details: undefined,
@@ -717,11 +760,12 @@ export function registerTaskHistory(
         if (action === "new") {
           const title = await ctx.ui.input("New task title");
           if (!title) return;
-          if (!historyText(title, 160)) throw unavailable();
+          assertTaskName(title);
           task = await store.selectNew(title);
         } else if (action === "rename" && task) {
           const title = await ctx.ui.input("Name this task", task.title);
           if (!title) return;
+          assertTaskName(title);
           task = await store.rename(task, title);
         } else if (action === "switch") {
           const tasks = await store.list();
@@ -741,7 +785,7 @@ export function registerTaskHistory(
         if (action === "child" && b) {
           const title = await ctx.ui.input("Child task title");
           if (!title) return;
-          if (!historyText(title, 160)) throw unavailable();
+          assertTaskName(title);
           const child = await b.store.createChild(b.task, title);
           await bind(ctx);
           ctx.ui.notify("Selected child task " + child.title, "info");
@@ -816,19 +860,27 @@ export function registerTaskHistory(
             .split(/\r?\n/u)
             .map((s) => s.trim())
             .filter(Boolean);
-          if (!validTaskFileSet(paths))
-            throw Error(
-              "Choose up to 32 distinct relative files; protected names and parent paths are excluded.",
-            );
+          assertTaskFileSet(paths);
+          // A file may just be changing: then the next checkpoint says it.
+          const files = paths.length
+            ? await captureTaskFiles(b.cwd, paths, b.assertCurrent).catch(
+                () => undefined,
+              )
+            : undefined;
           await b.store.setTracked(b.task, paths);
           await bind(ctx);
-          ctx.ui.notify("Updated the task's file capture selection.", "info");
+          ctx.ui.notify(
+            "Updated the task's file capture selection." +
+              (files ? notKept(files) : ""),
+            "info",
+          );
         } else if (action === "checkpoint" && b) {
-          const id = await checkpoint(ctx, b, true);
+          const saved = await checkpoint(ctx, b, true);
           ctx.ui.notify(
             "Checkpoint " +
-              id +
-              " captured. Git publication continues in the background.",
+              saved!.id +
+              " captured. Git publication continues in the background." +
+              saved!.notKept,
             "info",
           );
         } else if ((action === "export" || action === "export-project") && b) {
@@ -890,6 +942,7 @@ export function registerTaskHistory(
             if (!verifyMemory) throw unavailable();
             await verifyMemory();
           });
+          const withheld = withheldFiles(archive.bundles);
           ctx.ui.notify(
             "Exported " +
               archive.bundles.reduce((n, b) => n + 1 + b.subtasks.length, 0) +
@@ -899,7 +952,10 @@ export function registerTaskHistory(
               dest +
               (archive.memory.limited
                 ? ". Some memory records were unavailable or outside capture coverage."
-                : ""),
+                : withheld
+                  ? "."
+                  : "") +
+              leftOut(withheld, 0),
             "info",
           );
         } else if (action === "import") {
@@ -907,12 +963,12 @@ export function registerTaskHistory(
           if (!input) return;
           const file = resolve(ctx.cwd, input);
           const fileStat = await lstat(file);
-          if (
-            !fileStat.isFile() ||
-            fileStat.size > maxTaskBundleBytes ||
-            (await realpath(file)) !== file
-          )
+          if (!fileStat.isFile() || (await realpath(file)) !== file)
             throw unavailable();
+          if (fileStat.size > maxTaskBundleBytes)
+            throw Error(
+              `This file has ${fileStat.size} bytes; an archive has at most ${maxTaskBundleBytes}. Nothing was imported. Export the tasks one by one with /bookie-task export and import those files.`,
+            );
           const fd = await open(
             file,
             constants.O_RDONLY |
@@ -950,10 +1006,12 @@ export function registerTaskHistory(
             record(data) && data.format === "pi-bookie-history-archive"
               ? await importHistoryArchive(store, data)
               : await importTaskBundle(store, data);
+          const { files, notes } = receipt.leftOut;
           ctx.ui.notify(
             "Historical archive " +
               receipt.bundleId +
-              " available. Current selection retained.",
+              " available. Current selection retained." +
+              leftOut(files, notes),
             "info",
           );
         } else if (action === "archive") {
@@ -1080,11 +1138,45 @@ export function registerTaskHistory(
     },
   };
 }
+/** Earlier versions refuse the whole list of tasks when one name is longer. */
+const MAX_TASK_NAME = 160;
+function assertTaskName(name: string) {
+  if (name.length > MAX_TASK_NAME)
+    throw Error(
+      `A task name has at most ${MAX_TASK_NAME} characters; this one has ${name.length}. Nothing was changed. Use a shorter name.`,
+    );
+  if (!historyText(name, MAX_TASK_NAME))
+    throw Error(
+      "A task name is one line of plain text without spaces around it. Nothing was changed.",
+    );
+}
+/**
+ * The answer as text that Pi shows whole. If it is too long, the longest list loses entries at its end, and `answer`
+ * is told how many each list lost.
+ */
+function shortened(
+  lists: Record<string, unknown[]>,
+  answer: (leftOut?: Record<string, number>) => unknown,
+): string {
+  let leftOut: Record<string, number> | undefined;
+  for (;;) {
+    const text = JSON.stringify(answer(leftOut));
+    const size = (list: unknown[]) => JSON.stringify(list).length;
+    const [name, list] = Object.entries(lists).sort(
+      ([, a], [, b]) => size(b) - size(a),
+    )[0]!;
+    if (Buffer.byteLength(text) < DEFAULT_MAX_BYTES || !list.length)
+      return text;
+    const gone = Math.ceil(list.length / 8);
+    list.length -= gone;
+    leftOut = { ...leftOut, [name]: (leftOut?.[name] ?? 0) + gone };
+  }
+}
 // Return a safe command diagnostic without exposing filesystem or private store errors.
 function taskCommandError(e: unknown): Error {
   if (
     e instanceof Error &&
-    /^(?:Use \/bookie-task|Select up to|Choose up to|Select files|The selected file set)/u.test(
+    /^(?:Use \/bookie-task|A task name|This list has|This file has|Choose distinct|Select files)/u.test(
       e.message,
     )
   )
@@ -1092,7 +1184,7 @@ function taskCommandError(e: unknown): Error {
   if (e instanceof Error) {
     if (/exceeds|size limit|too many/iu.test(e.message))
       return Error(
-        "The archive or file capture exceeds a supported limit. Choose a smaller task or tracked file set.",
+        `This is more than one archive holds: ${maxTaskBundleBytes / 1024 / 1024} MiB, ${MAX_ARCHIVE_TASKS} tasks and ${MAX_ARCHIVE_ROWS} entries. Nothing was written. Use /bookie-task export to save the selected task alone.`,
       );
     if (/pending|Git operation/iu.test(e.message))
       return Error(
